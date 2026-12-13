@@ -8,11 +8,13 @@ A local-first notebook for the Mac menu bar, iPhone and web. Capture a sentence,
 
 1. Click the book in the Mac menu bar or press **Control + Option + Space**.
 2. Write `《The Living River》 Return at low tide`. Press **Return**. The editor verifies the local save and gets out of the way.
-3. Capture a second passage with the same title. Right-click the book, select **Open Jianxiang**, then open a passage to see the other one.
+3. Capture a second passage with the same title. Click the book again and choose **Open Jianxiang**. Open either passage to see the other one.
 
 <img src="docs/images/capture.png" width="560" alt="The Mac Quick Capture editor with a single thought and no category picker">
 
-**Shift + Return** inserts a line break. **Escape** keeps a draft. Files appear only when you add them. The Mac app runs in the menu bar, so look for the book icon after launch.
+**Shift + Return** inserts a line break. **Escape** keeps a draft. While composing with an input method, finish or cancel the candidate first. Click the book again to resume.
+
+Use **Command + F** in the editor to open the timeline and **Command + N** there to resume writing. Right-click the book for settings and tools.
 
 ## One timeline
 

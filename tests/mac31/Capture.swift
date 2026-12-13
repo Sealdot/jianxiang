@@ -8,6 +8,51 @@ import AppKit
         var saved = [LocalRecord]()
         var cancelled = false
         let view = try QuickCaptureView(store: store, saved: { saved.append($0) }, cancelled: { cancelled = true })
+        // Exercise the real panel without activating an app on a contributor's desktop.
+        let opening = InputPanel.Opening(time: 1, front: 5, events: [0, 0])
+        precondition(opening.canRetry(at: .init(time: 1.45, front: 5, events: [0, 0])))
+        precondition(!opening.canRetry(at: .init(time: 1.05, front: 5, events: [1, 0])))
+        precondition(!opening.canRetry(at: .init(time: 1.05, front: 6, events: [0, 0])))
+        precondition(!opening.canRetry(at: .init(time: 2, front: 5, events: [0, 0])))
+        let panel = InputPanel()
+        panel.install(view)
+        defer { panel.close() }
+        precondition(panel.styleMask.contains(.nonactivatingPanel))
+        precondition(!panel.hidesOnDeactivate && panel.canBecomeKey && !panel.becomesKeyOnlyIfNeeded)
+        precondition(panel.contentView === view && panel.initialFirstResponder === view.input)
+        for visible in [NSRect(x: -1920, y: -80, width: 1920, height: 1050),
+                        NSRect(x: 0, y: 0, width: 1440, height: 870),
+                        NSRect(x: 1440, y: 310, width: 860, height: 650)] {
+            for x in [visible.minX, visible.midX, visible.maxX] {
+                let pointer = NSPoint(x: x, y: visible.maxY + 10)
+                let origin = InputPanel.origin(size: panel.frame.size, frame: visible, anchor: pointer)
+                let placed = NSRect(origin: origin, size: panel.frame.size)
+                precondition(visible.contains(placed) && abs(placed.maxY - visible.maxY + 8) < 1)
+                let keyOrigin = InputPanel.origin(size: panel.frame.size, frame: visible, anchor: nil)
+                precondition(visible.contains(NSRect(origin: keyOrigin, size: panel.frame.size)))
+            }
+        }
+        func button(_ id: String) -> NSButton {
+            view.subviews.compactMap { $0 as? NSButton }.first { $0.accessibilityIdentifier() == id }!
+        }
+        precondition(button("capture-save").isEnabled == false && !button("capture-home").isHidden)
+        view.resume()
+        precondition(panel.firstResponder === view.input)
+        view.commit()
+        precondition(saved.isEmpty && !cancelled)
+        view.input.insertText("Home draft", replacementRange: NSRange(location:0, length:0))
+        precondition(button("capture-save").isEnabled)
+        var home = false
+        view.onHome = { home = true }
+        button("capture-home").performClick(nil)
+        precondition(home && cancelled && CaptureDraft.read(store).text == "Home draft")
+        cancelled = false
+        let shortcut = NSEvent.keyEvent(with:.keyDown, location:.zero, modifierFlags:.command, timestamp:0,
+            windowNumber:panel.windowNumber, context:nil, characters:"a", charactersIgnoringModifiers:"a",
+            isARepeat:false, keyCode:0)!
+        precondition(panel.performKeyEquivalent(with: shortcut) && view.input.selectedRange().length == 10)
+        precondition(!panel.isVisible && !NSApp.isActive)
+        print("PASS nonactivating panel, screen bounds, initial responder, empty input, home draft and Select All")
         let compact = view.frame.height
         let route = CaptureTextView.action
         precondition(route(36, [], true) == .system && route(53, [], true) == .system)
@@ -36,6 +81,9 @@ import AppKit
         let file = root.appendingPathComponent("sample.txt")
         try Data("text".utf8).write(to: file)
         view.attach(file)
+        let homeButton = button("capture-home")
+        precondition(!homeButton.isHidden && homeButton.frame.minX >= button("capture-remove").frame.maxX)
+        precondition(homeButton.frame.maxX < button("capture-save").frame.minX)
         precondition(view.frame.height > compact && view.parts.count == 1)
         let staged = CaptureDraft.staged(store, view.parts[0])
         let original = view.parts[0]

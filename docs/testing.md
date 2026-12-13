@@ -20,7 +20,7 @@ The browser checks use Playwright Core and an installed Chrome. Set `CHROME_PATH
 | Service | Six tests covering 60 classification examples, alternative markers, long headlines, original versions, restart, competing changes, scope checks, deleted links, duplicate card names and filtering before pagination. |
 | Paired web | Capture a new passage, reload, verify six entries, remove and restore a matching book, sort and undo. Check for horizontal overflow at 1100 and 390 pixels. |
 | Independent browser | Test focus, composition, line breaks, draft recovery, drops or attachments, suggestions, manual classification, stars and search with no service writes. |
-| Mac capture | Check Return, keypad Enter, Shift, Command, composition routing, Escape, separate IDs, failed replacement rollback, missing originals and conflict recovery. |
+| Mac capture | Check panel placement, initial focus, transient focus loss, user-initiated focus changes, disabled empty saves, draft handoff to the timeline, attachment controls, Return, keypad Enter, modifiers, composition routing, Escape, separate IDs, rollback, missing originals and conflict recovery. |
 | Native timeline | Check 47 assertions on classification, matching, local decisions, persistence, scope and conflict handling with synthetic stores. |
 
 The rule matrix is a set of specified cases. It cannot predict classification accuracy on a real collection.
@@ -33,6 +33,16 @@ xcodebuild -project apple/Jianxiang.xcodeproj -scheme JianxiangMac -configuratio
 xcodebuild -project apple/Jianxiang.xcodeproj -scheme Jianxiang -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath .build/ios CODE_SIGNING_ALLOWED=NO build
 ```
+
+## Mac menu bar regression
+
+An action being delivered to a status item does not establish that its window appeared. Check visibility on the active screen and input focus separately. Use a temporary library. Do not type test notes into a personal library.
+
+1. Start from another app with the menu bar visible. Click the book once. Confirm a single editor remains visible below the icon for at least a second. Type without clicking the text area.
+2. Click the book again. The same text should remain. Press Escape, reopen and verify the draft. During composition, Escape should cancel the candidate before dismissing the editor.
+3. Save with Return. Verify a brief confirmation, one new record and an empty editor on the next click. Press Return on the empty editor and check the record count again.
+4. Attach a file and choose Open Jianxiang. Press Command + N on the timeline. Check the original draft and attachment, then cancel the file picker and resume typing.
+5. Click another app to leave the editor. Confirm that the other app keeps keyboard focus. Repeat using the keyboard shortcut and a second display. Check right-click and Control-click independently.
 
 ## Manual checklist
 

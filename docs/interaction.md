@@ -4,13 +4,16 @@
 
 | Action | Outcome |
 |---|---|
-| Click the book icon or press Control + Option + Space | A compact, focused editor appears. The shortcut can be changed or disabled. |
+| Click the book icon | The editor opens below the menu bar on that screen. Start typing immediately. Clicking again brings the same draft forward. |
+| Press Control + Option + Space | Open the editor on the display containing the pointer. The shortcut can be changed or disabled. |
 | Type or paste | Ordinary text stays editable. Pasted standalone URLs, images or selected files can become parts of one entry. |
 | Shift + Return | Insert a line break. Active composition takes priority over app shortcuts. |
 | Return, keypad Enter, Command + Return or Save | Validate the parts, save under a stable ID and verify the local record. On success, dismiss and briefly show Saved. |
-| Escape or invoke capture again | Keep the draft and dismiss after a successful draft write. |
-| Right-click the icon | Reach Quick Capture, Open Jianxiang, Settings and tools, or Quit. |
-| Open Jianxiang | See one chronological list with search, Starred, To sort and additional filters. Double-click or press Return for detail. |
+| Escape, Command + W or click away | Keep the draft and dismiss after a successful draft write. Escape first cancels any active composition. |
+| Open Jianxiang or Command + F in the editor | Keep the draft and open the timeline. |
+| Quick Capture or Command + N on the timeline | Resume writing without choosing a category. |
+| Right-click or Control-click the icon | Reach Quick Capture, Open Jianxiang, Settings and tools, or Quit. |
+| Browse the timeline | See one chronological list with search, Starred, To sort and additional filters. Double-click or press Return for detail. |
 | Repair a failure | Re-select or explicitly remove missing parts. For a conflicting ID, choose Save as new to preserve both entries. |
 
 The Mac keeps staged copies in its own store. A replaced part retains its identity while the new bytes go to a fresh file. The draft manifest must be written successfully before the previous staged copy is removed. A draft supports up to 40 parts including text. Each file can be up to 100 MB. Remote limits can differ. Local success is independent of network delivery.

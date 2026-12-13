@@ -263,6 +263,10 @@ private struct TimelineRow: View {
 // Navigate with the arrow keys, press Return to inspect a record and use the paired identity to retrieve remote data.
 @MainActor
 final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    var onCapture: (() -> Void)?
+    private let startCapture = NSButton(title: "Quick Capture", target: nil, action: nil)
+    @objc private func writeNote() { onCapture?() }
+
     private let query = NSSearchField()
     private let typeFilter = NSPopUpButton()
     private let collectionFilter = NSPopUpButton()
@@ -292,6 +296,15 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         query.delegate = self
         query.setAccessibilityIdentifier("find-query")
         addSubview(query)
+        startCapture.target = self
+        startCapture.action = #selector(writeNote)
+        startCapture.bezelStyle = .rounded
+        startCapture.image = NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: nil)
+        startCapture.imagePosition = .imageLeading
+        startCapture.keyEquivalent = "n"
+        startCapture.keyEquivalentModifierMask = .command
+        startCapture.setAccessibilityIdentifier("timeline-capture")
+        addSubview(startCapture)
         for (index, button) in [starred, pending, advanced].enumerated() {
             button.bezelStyle = .rounded
             button.setButtonType(.pushOnPushOff)
@@ -379,7 +392,9 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             filter.frame = NSRect(x: 18 + CGFloat(index) * 164,y: top - 34,width: 158,height: 26)
         }
         scroll.frame = NSRect(x: 10,y: 50,width: width - 20,height: max(0,top - (show ? 98 : 64)))
-        status.frame = NSRect(x: 20,y: 17,width: width - 280,height: 18)
+        startCapture.frame = NSRect(x: 14, y: 12, width: 134, height: 28)
+        let reserved: CGFloat = archive.isHidden ? 135 : 272
+        status.frame = NSRect(x: 158, y: 17, width: width - 158 - reserved, height: 18)
         archive.frame = NSRect(x: width - 256,y: 12,width: 136,height: 28)
         openButton.frame = NSRect(x: width - 114,y: 12,width: 98,height: 28)
     }
@@ -437,6 +452,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         runSearch()
     }
     func controlTextDidChange(_ obj: Notification) {
+        openButton.isEnabled = false
         searchTask?.cancel()
         searchTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 180_000_000)
@@ -445,7 +461,12 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         }
     }
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
-        if command == #selector(NSResponder.insertNewline(_:)) { runSearch(); return true }
+        if textView.hasMarkedText() { return false }
+        if command == #selector(NSResponder.insertNewline(_:)) {
+            if openButton.isEnabled && !results.isEmpty { openSelection() }
+            else { runSearch() }
+            return true
+        }
         if command == #selector(NSResponder.moveDown(_:)) {
             if !results.isEmpty {
                 table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
@@ -530,6 +551,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     func tableViewSelectionDidChange(_ notification: Notification) {
         let local = selectedLocal().count
         archive.isHidden = local == 0
+        needsLayout = true
         archive.title = local > 1 ? "Archive \(local)…" : "Archive…"
     }
 

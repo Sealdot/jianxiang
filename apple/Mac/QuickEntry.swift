@@ -310,7 +310,134 @@ enum CapturePlanner {
 }
 
 
-// The input method owns Return and Escape while composing text.
+// A status-item click may arrive while a different app still owns activation.
+// Keep the panel independent of that transition. Recompute its position on every invocation.
+final class InputPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    // A transient loss of key status can arrive after status-item tracking.
+    // Retry only during opening, before another interaction or app switch.
+    struct Opening {
+        let time: TimeInterval
+        let front: pid_t?
+        let events: [UInt32]
+
+        @MainActor static func snapshot() -> Opening {
+            let actions: [CGEventType] = [.leftMouseDown, .rightMouseDown, .otherMouseDown, .keyDown, .scrollWheel]
+            return Opening(time: ProcessInfo.processInfo.systemUptime,
+                           front: NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                           events: actions.map { CGEventSource.counterForEventType(.combinedSessionState, eventType: $0) })
+        }
+        func canRetry(at current: Opening) -> Bool {
+            current.time - time < 0.8 && front != nil && front == current.front && events == current.events
+        }
+    }
+    private var opening: Opening?
+    private var presentation = 0
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 138),
+                   styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        title = "Jianxiang"
+        isFloatingPanel = true
+        level = .floating
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = false
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary, .transient]
+        hasShadow = true
+        isOpaque = false
+        backgroundColor = .clear
+        animationBehavior = .none
+        setAccessibilityIdentifier("jx-capture-panel")
+    }
+    required init?(coder: NSCoder) { nil }
+
+    func install(_ editor: QuickCaptureView) {
+        setContentSize(editor.frame.size)
+        editor.wantsLayer = true
+        editor.layer?.cornerRadius = 14
+        editor.layer?.masksToBounds = true
+        editor.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+        contentView = editor
+        initialFirstResponder = editor.input
+    }
+
+    static func origin(size: NSSize, frame: NSRect, anchor: NSPoint?) -> NSPoint {
+        let x = (anchor?.x ?? frame.midX) - size.width / 2
+        let top = anchor == nil ? frame.midY + frame.height * 0.18 + size.height / 2 : frame.maxY - 8
+        return NSPoint(x: max(frame.minX + 8, min(x, frame.maxX - size.width - 8)).rounded(),
+                       y: max(frame.minY + 8, min(top - size.height, frame.maxY - size.height - 8)).rounded())
+    }
+
+    func reveal(_ editor: QuickCaptureView, visibleFrame: NSRect?, anchor: NSPoint?) {
+        presentation &+= 1
+        opening = .snapshot()
+        if let visibleFrame {
+            setFrameOrigin(Self.origin(size: frame.size, frame: visibleFrame, anchor: anchor))
+        } else { center() }
+        orderFrontRegardless()
+        makeKeyAndOrderFront(nil)
+        editor.resume()
+        let token = presentation
+        DispatchQueue.main.async { [weak self, weak editor] in
+            guard let self, self.presentation == token, self.isVisible, let editor else { return }
+            if !self.isKeyWindow { self.makeKey() }
+            if self.isKeyWindow && self.firstResponder !== editor.input { editor.resume() }
+        }
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        let token = presentation
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.presentation == token, !self.isKeyWindow, self.isVisible,
+                  self.attachedSheet == nil, NSApp.modalWindow == nil,
+                  let editor = self.contentView as? QuickCaptureView, !editor.choosingFile else { return }
+            let initial = self.opening
+            self.opening = nil
+            if initial?.canRetry(at: .snapshot()) == true && self.isOnActiveSpace && NSApp.keyWindow == nil {
+                self.makeKey()
+                if self.isKeyWindow {
+                    editor.resume()
+                    return
+                }
+            }
+            editor.collapse()
+        }
+    }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        if let editor = contentView as? QuickCaptureView, firstResponder === editor.input,
+           !editor.input.hasMarkedText(), event.modifierFlags.intersection([.command, .control, .option]) == .command {
+            let shift = event.modifierFlags.contains(.shift)
+            switch event.charactersIgnoringModifiers?.lowercased() {
+            case "a" where !shift: editor.input.selectAll(nil)
+            case "c" where !shift: editor.input.copy(nil)
+            case "x" where !shift: editor.input.cut(nil)
+            case "v": editor.input.paste(nil)
+            case "z": if shift { editor.input.undoManager?.redo() } else { editor.input.undoManager?.undo() }
+            case "w" where !shift: editor.collapse()
+            case "f" where !shift: editor.goHome()
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, attachedSheet == nil, NSApp.modalWindow == nil,
+           let capture = contentView as? QuickCaptureView, !(firstResponder is NSTextView),
+           !capture.input.hasMarkedText() {
+            switch CaptureTextView.action(event.keyCode, event.modifierFlags, composing: false) {
+            case .cancel: capture.collapse(); return
+            case .save: if !event.isARepeat { capture.commit() }; return
+            default: break
+            }
+        }
+        super.sendEvent(event)
+    }
+}
+
 final class CaptureTextView: NSTextView {
     var submit: (() -> Void)?
     var collapse: (() -> Void)?
@@ -343,8 +470,7 @@ final class CaptureTextView: NSTextView {
 }
 
 // The non-modal quick capture panel body: multi-line original text plus staged
-// attachments (files keep their name and type; links stay link parts). Only Esc
-// collapses; the draft persists across restarts and failed publishes.
+// attachments (files keep their name and type; links stay link parts). The draft persists across restarts and failed publishes.
 @MainActor
 final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource, NSTableViewDelegate {
     let input = CaptureTextView()
@@ -353,7 +479,13 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     private let scroll = NSScrollView()
     private let copyButton = NSButton(title: "Save as new", target: nil, action: nil)
     private var attachmentControls: [NSView] = []
-    private let drop = NSTextField(labelWithString: "Paste or drop files here")
+    var onHome: (() -> Void)?
+    private(set) var choosingFile = false
+    private let keys = NSTextField(labelWithString: "⇧↵ New line  ·  Esc Keep draft")
+    private let home = NSButton(title: "Open Jianxiang", target: nil, action: nil)
+    private let submit = NSButton(title: "Save ↵", target: nil, action: nil)
+    private let restage = NSButton(title: "Replace…", target: nil, action: nil)
+    private let remove = NSButton(title: "Remove", target: nil, action: nil)
     private let store: LocalStore
     private var draft: CaptureDraft
     private let saved: (LocalRecord) -> Void
@@ -408,31 +540,34 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         add.bezelStyle = .rounded
         add.setAccessibilityIdentifier("capture-choose-files")
         addSubview(add)
-        let restage = NSButton(title: "Replace…", target: nil, action: nil)
         restage.target = self; restage.action = #selector(restageSelection)
         restage.frame = NSRect(x: 110, y: 4, width: 96, height: 26)
         restage.bezelStyle = .rounded
         restage.setAccessibilityIdentifier("capture-restage")
         addSubview(restage)
-        let remove = NSButton(title: "Remove", target: nil, action: nil)
         remove.target = self; remove.action = #selector(removeSelection)
         remove.frame = NSRect(x: 210, y: 4, width: 86, height: 26)
         remove.bezelStyle = .rounded
         remove.setAccessibilityIdentifier("capture-remove")
         addSubview(remove)
         attachmentControls = [clip, restage, remove]
-        drop.frame = NSRect(x: 115, y: 8, width: 174, height: 18)
-        add.toolTip = "Up to 40 files, 100 MB each"
-        drop.font = .systemFont(ofSize: 11)
-        drop.textColor = .secondaryLabelColor
-        addSubview(drop)
-        let keys = NSTextField(labelWithString: "⇧↵ New line  ·  Esc Keep draft")
+        add.toolTip = "Paste or drop files here. Up to 40 parts, 100 MB each."
+        home.frame = NSRect(x: 110, y: 4, width: 145, height: 26)
+        home.bezelStyle = .rounded
+        home.image = NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: nil)
+        home.imagePosition = .imageLeading
+        home.target = self
+        home.action = #selector(goHome)
+        home.toolTip = "Keep draft and open timeline  ⌘F"
+        home.setAccessibilityIdentifier("capture-home")
+        addSubview(home)
         keys.frame = NSRect(x: 297, y: 8, width: 176, height: 18)
         keys.font = .systemFont(ofSize: 11)
         keys.textColor = .secondaryLabelColor
         keys.alignment = .right
         addSubview(keys)
-        let submit = NSButton(title: "Save ↵", target: self, action: #selector(saveSelection))
+        submit.target = self
+        submit.action = #selector(saveSelection)
         submit.frame = NSRect(x: 480, y: 4, width: 74, height: 26)
         submit.bezelStyle = .rounded
         submit.toolTip = "Return to save, Shift–Return for a new line, Esc to keep your draft and close"
@@ -462,7 +597,30 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
 
     func resume() {
         window?.makeFirstResponder(input)
+        input.scrollRangeToVisible(input.selectedRange())
     }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    }
+
+    @objc func goHome() {
+        guard !input.hasMarkedText(), let onHome else { return }
+        draft.text = input.string
+        if persistDraft() {
+            cancelled()
+            onHome()
+        }
+    }
+    private func updateActions() {
+        submit.isEnabled = !draft.parts.isEmpty || !input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let selected = table.selectedRow
+        remove.isEnabled = draft.parts.indices.contains(selected)
+        restage.isEnabled = remove.isEnabled && draft.parts[selected].url == nil
+    }
+
+    func tableViewSelectionDidChange(_ notification: Notification) { updateActions() }
 
     private func fail(_ message: String) {
         hint.stringValue = message
@@ -478,17 +636,23 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     func textDidChange(_ notification: Notification) {
         draft.text = input.string
         input.needsDisplay = true
-        persistDraft()
+        updateActions()
+        if !input.hasMarkedText() { persistDraft() }
     }
 
     private func reloadAttachments() {
         table.reloadData()
+        if draft.parts.count == 1 {
+            table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+        }
+        updateActions()
         arrange()
     }
     private func arrange() {
         let empty = draft.parts.isEmpty
         attachmentControls.forEach { $0.isHidden = empty }
-        drop.isHidden = !empty
+        keys.isHidden = !empty
+        home.frame.origin.x = empty ? 110 : 313
         let bottom: CGFloat = empty ? 38 : 84
         let height = bottom + (hint.isHidden ? 0 : 22) + 100
         if frame.height != height {
@@ -529,6 +693,12 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { true }
 
     @objc private func chooseFiles() {
+        choosingFile = true
+        defer {
+            choosingFile = false
+            window?.makeKeyAndOrderFront(nil)
+            resume()
+        }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
@@ -541,6 +711,12 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     @objc private func saveSelection() { if !input.hasMarkedText() { commit() } }
 
     @objc private func restageSelection() {
+        choosingFile = true
+        defer {
+            choosingFile = false
+            window?.makeKeyAndOrderFront(nil)
+            resume()
+        }
         guard table.selectedRow >= 0, table.selectedRow < draft.parts.count else { return }
         let part = draft.parts[table.selectedRow]
         guard part.url == nil else { fail("Links do not require a replacement file."); return }
@@ -731,6 +907,11 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     // Even plain notes use the unified item format. Keep the original draft until the
     // stable IDs, checksums, text and bytes all match on readback.
     func commit() {
+        guard !input.hasMarkedText() else { return }
+        guard !draft.parts.isEmpty || !input.string.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            resume()
+            return
+        }
         do {
             draft.text = input.string
             if draft.textPartID == nil {

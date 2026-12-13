@@ -17,23 +17,6 @@ enum PostSave {
 }
 
 
-final class InputPanel: NSPanel {
-    override var canBecomeKey: Bool { true }
-
-    override func sendEvent(_ event: NSEvent) {
-        if event.type == .keyDown, attachedSheet == nil, NSApp.modalWindow == nil,
-           let capture = contentView as? QuickCaptureView, !(firstResponder is NSTextView),
-           !capture.input.hasMarkedText() {
-            switch CaptureTextView.action(event.keyCode, event.modifierFlags, composing: false) {
-            case .cancel: capture.collapse(); return
-            case .save: if !event.isARepeat { capture.commit() }; return
-            default: break
-            }
-        }
-        super.sendEvent(event)
-    }
-}
-
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
@@ -53,7 +36,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastThought: LocalRecord?
     private var latestItem: NSMenuItem?
     private var receiptTimer: Timer?
-    private var previous: NSRunningApplication?
+    private var storeIssue: String?
 
     private var paired: Bool { Connection.current.identity != nil }
 
@@ -68,6 +51,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.button?.title = "Jianxiang"
         }
         item.button?.toolTip = "Jianxiang · Click to write, right-click for options"
+        item.button?.imagePosition = .imageLeading
+        item.button?.setAccessibilityLabel("Jianxiang")
+        item.button?.setAccessibilityIdentifier("jx-menu-capture")
         item.button?.target = self
         item.button?.action = #selector(statusClicked)
         item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -75,11 +61,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu = buildMenu()
         do {
             try bindStore()
+        } catch {
+            storeIssue = error.localizedDescription
+            state.title = error.localizedDescription
+        }
+        do {
             shortcut = try HotKey(defaults: MacRuntimeProfile.preferences) { [weak self] in self?.present() }
             hotkeyState.title = "Shortcut: " + (shortcut?.spec.displayName ?? "Off")
         } catch {
-            state.title = error.localizedDescription
+            hotkeyState.title = error.localizedDescription
+            item.button?.toolTip = error.localizedDescription
         }
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        present()
+        return false
     }
 
     private func buildMenu() -> NSMenu {
@@ -119,22 +116,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func statusClicked() {
-        guard let event = NSApp.currentEvent else { return }
-        if event.type == .rightMouseUp {
+        // Accessibility actions do not always have an event. The default action is capture.
+        let event = NSApp.currentEvent
+        let anchor = NSEvent.mouseLocation
+        let context = event?.type == .rightMouseUp ||
+            (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
+        if context {
             let menu = menu ?? buildMenu()
             self.menu = menu
             refreshMenu()
-            item.menu = menu
-            item.button?.performClick(nil)
-            item.menu = nil
+            menu.popUp(positioning: nil, at: anchor, in: nil)
         } else {
-            present()
+            // AppKit finishes status-item tracking before the panel takes key focus.
+            let clicked = event?.type == .leftMouseUp
+            DispatchQueue.main.async { [weak self] in self?.showCapture(at: clicked ? anchor : nil) }
         }
     }
 
     private func refreshMenu() {
         connectItem?.title = paired ? "Disconnect device" : "Pair device…"
-        hotkeyState.title = "Shortcut: " + (shortcut?.spec.displayName ?? HotKeySpec.resolve(MacRuntimeProfile.preferences).displayName)
+        if let shortcut { hotkeyState.title = "Shortcut: " + shortcut.spec.displayName }
         latestItem?.isHidden = lastThought == nil
     }
 
@@ -154,9 +155,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         lastThought = nil
         store = nil
         let disk = try LocalStore.open()
-        lastThought = try disk.records().first { $0.kind == "thought" || $0.kind == "item" }
-        latestItem?.isHidden = lastThought == nil
         store = disk
+        storeIssue = nil
+        // Loading the most recent receipt must never gate new captures.
+        do {
+            lastThought = try disk.records().first { $0.kind == "thought" || $0.kind == "item" }
+        } catch {
+            state.toolTip = error.localizedDescription
+        }
+        latestItem?.isHidden = lastThought == nil
         guard Connection.current.identity != nil else {
             state.title = "Disconnected · \(countPending(disk)) local"
             return
@@ -284,14 +291,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func presentWindow(_ window: NSWindow) {
         NSApp.activate()
+        if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
     }
 
     @objc private func showFind() {
-        guard let store else { state.title = "Local queue unavailable"; return }
+        guard let store else { reportFailure(storeIssue ?? state.title); return }
         if findWindow == nil {
             // Search the current library. Merging requires a separate selection in Local libraries.
             let view = QuickFindView(store: store)
+            view.onCapture = { [weak self] in self?.present() }
             let window = NSWindow(contentRect: view.bounds,
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.title = "Jianxiang"
@@ -326,39 +336,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         presentWindow(libraryWindow!)
     }
 
-    // MARK: Capture panel
+    // MARK: Quick capture
     @objc private func present() {
-        if panel?.isKeyWindow == true { capture?.collapse(); return }
-        if let front = NSWorkspace.shared.frontmostApplication,
-           front.processIdentifier != ProcessInfo.processInfo.processIdentifier { previous = front }
-        if panel == nil { makePanel() }
-        guard let capture else {
-            item.button?.toolTip = state.title
-            feedback(" Draft unavailable")
+        showCapture(at: nil)
+    }
+
+    private func showCapture(at anchor: NSPoint?) {
+        guard NSApp.modalWindow == nil else {
+            NSApp.modalWindow?.makeKeyAndOrderFront(nil)
             return
         }
+        if store == nil {
+            do { try bindStore() }
+            catch { storeIssue = error.localizedDescription }
+        }
+        guard store != nil else { reportFailure(storeIssue ?? state.title); return }
         hideReceipt()
-        capture.resume()
+        if panel == nil { makePanel() }
+        guard let panel, let capture else { return }
+        let pointer = anchor ?? NSEvent.mouseLocation
+        let screen = NSScreen.screens.first { $0.frame.contains(pointer) } ?? NSScreen.main
+        panel.reveal(capture, visibleFrame: screen?.visibleFrame, anchor: anchor)
+    }
+
+    private func reportFailure(_ message: String) {
+        state.title = message
+        let alert = NSAlert()
+        alert.messageText = "Cannot open Quick Capture"
+        alert.informativeText = message
+        alert.addButton(withTitle: "Retry")
+        alert.addButton(withTitle: "Close")
         NSApp.activate()
-        panel?.makeKeyAndOrderFront(nil)
-        panel?.makeFirstResponder(capture.input)
+        alert.window.level = .floating
+        alert.window.orderFrontRegardless()
+        if alert.runModal() == .alertFirstButtonReturn {
+            DispatchQueue.main.async { [weak self] in self?.present() }
+        }
     }
 
     private func makePanel() {
-        let p = InputPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 138),
-                           styleMask: [.borderless], backing: .buffered, defer: false)
-        p.center()
-        p.hasShadow = true
-        p.isOpaque = false
-        p.backgroundColor = .clear
-        p.title = "Jianxiang"
-        p.titleVisibility = .hidden
-        p.titlebarAppearsTransparent = true
-        p.level = .floating
-        p.isReleasedWhenClosed = false
-        p.isMovableByWindowBackground = true
-        p.hidesOnDeactivate = true
-        p.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        let p = InputPanel()
         guard let store else { return }
         do {
             let view = try QuickCaptureView(store: store, saved: { [weak self] record in
@@ -376,15 +393,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self?.refreshTimeline()
                 }
             }, cancelled: { [weak self] in self?.dismiss() })
-            p.setContentSize(view.frame.size)
-            view.wantsLayer = true
-            view.layer?.cornerRadius = 14
-            view.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
-            view.layer?.masksToBounds = true
-            p.contentView = view
+            view.onHome = { [weak self] in self?.showFind() }
+            p.install(view)
             capture = view
             panel = p
-        } catch { state.title = error.localizedDescription }
+        } catch { reportFailure(error.localizedDescription) }
     }
 
     private func refreshTimeline() {
@@ -453,13 +466,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func dismiss() {
-        let restore = NSApp.isActive
         panel?.orderOut(nil)
-        if restore, let previous {
-            NSApp.yieldActivation(to: previous)
-            previous.activate()
-        }
-        previous = nil
     }
 }
 
