@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+out=.build/jx-ocr
+if [[ ! -x "$out" || apple/Shared/BookOCR.swift -nt "$out" || apple/Shared/LocalStore.swift -nt "$out" || tools/ocr/main.swift -nt "$out" ]]; then
+  swiftc -swift-version 5 apple/Shared/{BookOCR,LocalStore}.swift tools/ocr/main.swift -o "$out.tmp.$$"
+  mv "$out.tmp.$$" "$out"
+fi

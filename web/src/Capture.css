@@ -1,0 +1,114 @@
+.capture-header .metadata {
+  flex-wrap: wrap;
+  margin-top: .5rem;
+}
+.capture-clue {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: .4rem .75rem;
+  margin-top: .85rem;
+  overflow-wrap: anywhere;
+}
+.capture-clue strong {
+  font-size: .8rem;
+  color: var(--green);
+}
+.capture-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  align-items: start;
+  gap: 1rem;
+  margin-top: 1.25rem;
+}
+.capture-tools {
+  display: grid;
+  min-width: 0;
+  gap: .8rem;
+  scroll-margin-top: 1.5rem;
+}
+.capture-columns .jx-tools, .capture-columns .capture-organizer {
+  margin-top: 0;
+}
+.capture-tools:focus-visible {
+  outline: 2px solid var(--green);
+  outline-offset: 3px;
+}
+.capture-columns .capture-organizer {
+  display: block;
+  font-size: .92rem;
+}
+.capture-organizer[open] summary {
+  margin-bottom: 1rem;
+}
+.capture-retry, .attachment-toggle {
+  margin: .5rem 0;
+  min-height: 2.5rem;
+}
+.capture-image-row {
+  display: flex;
+  align-items: center;
+  gap: .8rem;
+}
+.capture-image-row > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.capture-image-thumb {
+  width: 58px;
+  height: 64px;
+  flex: none;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+}
+.capture-image-primary .capture-image-thumb {
+  width: min(42%, 155px);
+  height: 155px;
+}
+.capture-image-name {
+  font-size: .88rem;
+}
+.capture-image-links, .capture-material-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .2rem .9rem;
+}
+.capture-image-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: .15rem;
+  font-size: .82rem;
+  color: var(--green);
+  text-decoration: underline;
+}
+.capture-image-links a, .capture-image-links button,
+.capture-materials .text-button {
+  min-height: 40px;
+}
+.capture-image .capture-image-large {
+  display: block;
+  width: 100%;
+  max-height: 65vh;
+  object-fit: contain;
+  background: #f2f2eb;
+  margin-top: .55rem;
+}
+.capture-materials .section-title {
+  margin-bottom: .4rem;
+}
+.capture-materials .material:last-child {
+  padding-bottom: 0;
+}
+.capture-material-receipt {
+  justify-content: space-between;
+  background: #eaf1e9;
+  color: #285540;
+  padding: .2rem .55rem;
+  margin-bottom: .4rem;
+  font-size: .85rem;
+}
+@media (max-width: 830px) {
+  .capture-columns { grid-template-columns: minmax(0, 1fr); }
+}

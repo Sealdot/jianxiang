@@ -1,0 +1,36 @@
+.work-context {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .8rem;
+  padding: .6rem .85rem;
+  margin: .8rem 0 .5rem;
+  background: #eef2e9;
+  border: 1px solid #cbd5c8;
+  border-radius: 8px;
+  color: #294936;
+}
+.work-context > div {min-width: 0; display: grid; gap: .1rem;}
+.work-context strong {font-size: .93rem;}
+.work-context small {color: #465849;}
+.work-context button {flex: none; min-height: 44px; border: 1px solid #aebfac; border-radius: 6px; padding: .4rem .85rem; background: #fafbf6;}
+.work-settings {margin: 1rem 0; font-size: .92rem;}
+.work-settings summary {width: fit-content; padding: .5rem 0;}
+.jx-results article[aria-current="true"] {border-left: 3px solid #42725a; padding-left: .5rem;}
+.jx-results article button:focus-visible, .work-context button:focus-visible {outline: 3px solid #35634c; outline-offset: 1px;}
+.jx-results .match-field {font-weight: 600; color: #355741;}
+.jx-results.jx-compact article {padding-top: .18rem; padding-bottom: .18rem;}
+.jx-results.jx-compact button {gap: .06rem; padding: .25rem .55rem;}
+.jx-results .record-type {font-weight: 600;}
+.work-filters {scroll-margin-top: 100px;}
+.work-template-fallback[open] {position: fixed; z-index: 15; inset: 8% 0 auto; margin: auto; background: var(--paper); box-shadow: 0 4px 35px #25382a42;}
+@media(max-width: 710px) {
+  .work-context {margin-left: -.25rem; margin-right: -.25rem;}
+  .work-context strong {overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;}
+  .work-context small {font-size: .75rem;}
+  .toolbar {flex-wrap: wrap;}
+  .toolbar-actions {flex-wrap: wrap;}
+}

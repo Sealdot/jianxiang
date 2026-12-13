@@ -1,0 +1,9 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+mkdir -p .build
+out=.build/jx-semantic
+if [[ ! -x "$out" || tools/semantic/main.swift -nt "$out" ]]; then
+  swiftc -swift-version 5 -O tools/semantic/main.swift -o "$out.tmp.$$"
+  mv "$out.tmp.$$" "$out"
+fi

@@ -1,0 +1,17 @@
+.build/
+.data/
+.venv/
+__pycache__/
+node_modules/
+dist/
+.DS_Store
+xcuserdata/
+
+.env
+.env.*
+!.env.example
+.backups/
+
+.data-backups/
+*.xcuserstate
+*.xcarchive/

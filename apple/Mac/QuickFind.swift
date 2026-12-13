@@ -1,0 +1,625 @@
+import AppKit
+import SwiftUI
+
+enum ArchiveBridge {
+    static let chooseKnowledgeVault = Notification.Name("JXChooseKnowledgeVault")
+    static let runKnowledgeArchives = Notification.Name("JXRunKnowledgeArchives")
+    static let archiveLocalRecords = Notification.Name("JXArchiveLocalRecords")
+    static func archive(_ ids: [String]) {
+        NotificationCenter.default.post(name: archiveLocalRecords, object: nil, userInfo: ["ids": ids])
+    }
+}
+
+
+// Search only the current library and label remote matches separately.
+// Fetch and preview records in the native panel without using the clipboard.
+struct SearchHit {
+    let id: String
+    let kind: String
+    let source: String
+    let capturedAt: String
+    let summary: String
+    let evidence: [String]
+    var remote = false
+    var partID: String? = nil
+    var record: LocalRecord?
+    var match: NativeRemoteHit?
+    var kindLabel = ""
+    var timeLabel = ""
+    var category: TimelineKind?
+    var starred = false
+    var caption = ""
+}
+
+// Results, receipts, local history and record details share one presentation model.
+// Read metadata without changing the store or presenting raw IDs to users.
+enum RecordLabels {
+    private static let clockLock = NSLock()
+    private static let clock: DateFormatter = {
+        let format = DateFormatter()
+        format.dateFormat = "yyyy-MM-dd HH:mm"
+        format.locale = Locale(identifier: "en_US_POSIX")
+        return format
+    }()
+
+    // Display ISO 8601 dates with offsets and optional fractions in the local time zone.
+    // Keep unrecognized timestamps intact.
+    static func localTime(_ stamp: String, timeZone: TimeZone = .current) -> String {
+        guard let date = LocalSearch.capturedDate(stamp) else {
+            let raw = stamp.trimmingCharacters(in: .whitespaces)
+            return raw.isEmpty ? "—" : raw
+        }
+        clockLock.lock()
+        defer { clockLock.unlock() }
+        clock.timeZone = timeZone
+        return clock.string(from: date)
+    }
+
+    static func partKindName(_ kind: String) -> String {
+        ["text": "Text", "link": "Link", "image": "Image", "pdf": "PDF",
+         "file": "File", "thought": "Thought", "thoughts": "Thought", "book": "Book",
+         "card": "Book", "cards": "Book", "capture": "Bookmark", "captures": "Bookmark",
+         "item": "Record", "items": "Record"][kind] ?? "Record"
+    }
+
+    // Use the single part type for homogeneous manifests and Mixed for other records.
+    // Unreadable manifests fall back to a generic record label.
+    static func kindName(_ record: LocalRecord, parts: [ItemPart]?) -> String {
+        switch record.kind {
+        case "thought": return "Thought"
+        case "link": return "Bookmark"
+        case "item":
+            guard let parts, !parts.isEmpty else { return "Record" }
+            let kinds = Set(parts.map(\.kind))
+            if kinds.count == 1, let kind = kinds.first { return partKindName(kind) }
+            return "Mixed"
+        default: return partKindName(record.kind)
+        }
+    }
+    static func kindName(_ record: LocalRecord, store: LocalStore) -> String {
+        kindName(record, parts: record.kind == "item" ? try? store.itemManifest(record) : nil)
+    }
+
+    static func remoteKindName(_ kind: String) -> String {
+        "Remote · " + (["item": "Record", "items": "Record"][kind] ?? partKindName(kind))
+    }
+
+    // Prefer the first text line, followed by the URL, filename and record type.
+    // Reuse the manifest when the caller has already fetched it.
+    static func title(_ record: LocalRecord, store: LocalStore,
+                      manifest: [ItemPart]? = nil) -> String {
+        if record.kind == "item", let parts = manifest ?? (try? store.itemManifest(record)) {
+            let sorted = parts.sorted { $0.position < $1.position }
+            for part in sorted where part.kind == "text" {
+                if let text = part.text, let line = firstLine(text) { return line }
+            }
+            if let url = sorted.compactMap(\.url).first { return url }
+            if let name = sorted.compactMap(\.filename).first { return name }
+            return kindName(record, parts: sorted)
+        }
+        if let text = record.text, let line = firstLine(text) { return line }
+        if let url = record.url { return url }
+        if let name = record.filename { return name }
+        return kindName(record, parts: nil)
+    }
+    static func firstLine(_ text: String) -> String? {
+        text.split(omittingEmptySubsequences: false) { $0.isNewline }
+            .map(String.init)
+            .first { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { String($0.prefix(60)) }
+    }
+
+    // Show the source, local time, collections and annotations.
+    static func meta(_ record: LocalRecord, store: LocalStore) -> String {
+        var meta = record.source + " · " + localTime(record.capturedAt)
+        let collections = NativeLibrary.collections(record, store: store)
+        if !collections.isEmpty { meta += " · Collections: " + collections.joined(separator: ", ") }
+        let annotations = NativeLibrary.annotations(record, store: store)
+        if !annotations.isEmpty { meta += " · Annotations: " + annotations.joined(separator: ", ") }
+        return meta
+    }
+}
+
+enum LocalSearch {
+    static func capturedDate(_ stamp: String) -> Date? {
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = iso.date(from: stamp) { return date }
+        iso.formatOptions = [.withInternetDateTime]
+        return iso.date(from: stamp)
+    }
+
+    static func snippet(_ value: String, around needle: String) -> String {
+        guard let range = value.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) else {
+            return String(value.prefix(70)).replacingOccurrences(of: "\n", with: " ")
+        }
+        let lower = value.index(range.lowerBound, offsetBy: -25, limitedBy: value.startIndex) ?? value.startIndex
+        let upper = value.index(range.upperBound, offsetBy: 45, limitedBy: value.endIndex) ?? value.endIndex
+        return String(value[lower..<upper]).replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespaces)
+    }
+
+    // Search original text, links, files, metadata, OCR, confirmed titles and individual parts.
+    // Support both per-part OCR files and older JSON records.
+    // Reuse the supplied manifest instead of reading it from disk again.
+    private static func evidence(_ store: LocalStore, _ record: LocalRecord, _ needle: String,
+                                 manifest: [ItemPart]?) -> (labels: [String], partID: String?) {
+        var found: [String] = []
+        var matchedPart: String?
+        func add(_ field: String, _ value: String?) {
+            guard let value,
+                  value.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil else { return }
+            found.append(field + " · " + snippet(value, around: needle))
+        }
+        add("Original text", record.text)
+        add("Link", record.url)
+        add("Filename", record.filename)
+        add("Source", record.source)
+        if let ocr = store.recognized(record) {
+            add("OCR", ocr.text)
+            add("Detected book title", ocr.candidate)
+        }
+        add("Confirmed book title", store.confirmedTitle(record))
+        if let clue = try? store.clueOperations(record).last?.changes["clue"] { add("Hint", clue) }
+        for name in NativeLibrary.collections(record, store: store) { add("Collection", name) }
+        for note in NativeLibrary.annotations(record, store: store) { add("Annotation", note) }
+        if record.kind == "item", let manifest = manifest ?? (try? store.itemManifest(record)) {
+            for part in manifest {
+                let countBefore = found.count
+                add("Part text", part.text)
+                add("Part link", part.url)
+                add("Part filename", part.filename)
+                if let text = try? String(contentsOf: store.file(record, "ocr-" + part.id + ".txt"),
+                                          encoding: .utf8) { add("OCR", text) }
+                if let title = try? String(contentsOf: store.file(record, "candidate-" + part.id + ".txt"),
+                                           encoding: .utf8) { add("Detected book title", title) }
+                if let data = try? Data(contentsOf: store.file(record, ".ocr-" + part.id)),
+                   let ocr = try? JSONDecoder().decode(Recognition.self, from: data) {
+                    add("OCR", ocr.text)
+                    add("Detected book title", ocr.candidate)
+                }
+                if matchedPart == nil, countBefore < found.count { matchedPart = part.id }
+            }
+        }
+        return (found, matchedPart)
+    }
+
+    // Apply the same type filter to older records and manifest parts.
+    static func kindFamilies(_ store: LocalStore, _ record: LocalRecord) -> Set<String> {
+        switch record.kind {
+        case "thought", "text": return ["text"]
+        case "link": return ["link"]
+        case "image": return ["image"]
+        case "item": return Set((try? store.itemManifest(record))?.map(\.kind) ?? [])
+        default: return [record.kind]
+        }
+    }
+
+    static func search(_ store: LocalStore, query: String, type: String = "",
+                       collection: String = "", since: Date? = nil) throws -> [SearchHit] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        return try store.records().compactMap { record in
+            try Task.checkCancellation()
+            let manifest = record.kind == "item" ? try? store.itemManifest(record) : nil
+            if !type.isEmpty {
+                let families: Set<String> = record.kind == "item"
+                    ? Set((manifest ?? []).map(\.kind)) : kindFamilies(store, record)
+                if !families.contains(type) { return nil }
+            }
+            if !collection.isEmpty, !NativeLibrary.collections(record, store: store).contains(collection) { return nil }
+            if let since, let at = capturedDate(record.capturedAt), at < since { return nil }
+            let fact = TimelineFact(record, store: store, parts: manifest ?? [])
+            let state = (try? TimelineState.read(store, record.id)) ?? TimelineState()
+            let category = state.category(fact)
+            let title = state.synced?.summary ?? fact.summary
+            var match = needle.isEmpty ? (labels: ["Recent"], partID: nil as String?) : evidence(store, record, needle, manifest: manifest)
+            if match.labels.isEmpty, category.label.contains(needle) || title.localizedCaseInsensitiveContains(needle) {
+                match.labels = ["Category · " + category.label]
+            }
+            guard !match.labels.isEmpty else { return nil }
+            let raw = RecordLabels.title(record, store: store, manifest: manifest)
+            return SearchHit(id: record.id, kind: record.kind, source: record.source,
+                             capturedAt: record.capturedAt,
+                             summary: title,
+                             evidence: match.labels,
+                             remote: false, partID: match.partID, record: record,
+                             kindLabel: RecordLabels.kindName(record, parts: manifest),
+                             timeLabel: RecordLabels.localTime(record.capturedAt),
+                             category: category, starred: state.starred,
+                             caption: raw.contains(title) ? (state.manual == nil ? fact.reason : "Chosen by you") : raw)
+        }
+    }
+
+    // Read collections from retrieved metadata in the active library.
+    static func collections(_ store: LocalStore) -> [String] {
+        var all = Set<String>()
+        for record in (try? store.records()) ?? [] {
+            all.formUnion(NativeLibrary.collections(record, store: store))
+        }
+        return all.sorted()
+    }
+}
+
+// FindActions and the receipt buttons share the original-file handler in QuickEntry.swift.
+
+private struct TimelineRow: View {
+    let hit: SearchHit
+    var body: some View {
+        HStack(spacing: 18) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(hit.timeLabel).font(.caption.monospacedDigit())
+                Text(hit.remote ? "Remote · " + hit.kindLabel : hit.kindLabel).font(.caption2)
+            }.foregroundStyle(.secondary).frame(width: 122, alignment: .leading)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(hit.summary).font(.system(size: 15, weight: .medium)).lineLimit(1)
+                Text(hit.evidence == ["Recent"] ? hit.caption : hit.evidence.joined(separator: " · "))
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if hit.starred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("Starred") }
+            if let kind = hit.category { TimelineBadge(kind: kind).fixedSize() }
+        }.padding(.horizontal, 10).frame(maxHeight: .infinity).allowsHitTesting(false)
+    }
+}
+
+// Navigate with the arrow keys, press Return to inspect a record and use the paired identity to retrieve remote data.
+@MainActor
+final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
+    private let query = NSSearchField()
+    private let typeFilter = NSPopUpButton()
+    private let collectionFilter = NSPopUpButton()
+    private let timeFilter = NSPopUpButton()
+    private let table = NSTableView()
+    private let status = NSTextField(labelWithString: "")
+    private let archive = NSButton(title: "Archive…", target: nil, action: nil)
+    private let openButton = NSButton(title: "Open", target: nil, action: nil)
+    private let store: LocalStore
+    private var results: [SearchHit] = []
+    private var searchTask: Task<Void, Never>?
+    private var detailWindow: NSWindow?
+
+    private let starred = NSButton(title: "Stars", target: nil, action: nil)
+    private let pending = NSButton(title: "To sort", target: nil, action: nil)
+    private let advanced = NSButton(title: "Filter", target: nil, action: nil)
+    private let scroll = NSScrollView()
+    private var fetchTask: Task<Void, Never>?
+    private var collectionsTask: Task<Void, Never>?
+    private var cachedCollections: [String] = []
+
+    init(store: LocalStore) {
+        self.store = store
+        super.init(frame: NSRect(x: 0, y: 0, width: 734, height: 558))
+
+        query.placeholderString = "Search notes, books, categories, files or OCR text"
+        query.delegate = self
+        query.setAccessibilityIdentifier("find-query")
+        addSubview(query)
+        for (index, button) in [starred, pending, advanced].enumerated() {
+            button.bezelStyle = .rounded
+            button.setButtonType(.pushOnPushOff)
+            button.image = NSImage(systemSymbolName: ["star", "circle.dotted", "line.3.horizontal.decrease"][index], accessibilityDescription: nil)
+            button.imagePosition = .imageLeading
+            button.target = self
+            button.action = #selector(refilter)
+            addSubview(button)
+        }
+        typeFilter.addItems(withTitles: ["All types", "Text", "Link", "Image", "PDF", "File"])
+        timeFilter.addItems(withTitles: ["Any time", "Today", "Last 7 days", "Last 30 days"])
+        for (index, filter) in [typeFilter, collectionFilter, timeFilter].enumerated() {
+            filter.target = self
+            filter.action = #selector(refilter)
+            filter.setAccessibilityIdentifier(["find-type","find-collection","find-time"][index])
+            addSubview(filter)
+        }
+
+        let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("body"))
+        column.resizingMask = .autoresizingMask
+        table.addTableColumn(column)
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.headerView = nil
+        table.style = .inset
+        table.rowHeight = 68
+        table.dataSource = self
+        table.delegate = self
+        table.allowsMultipleSelection = true
+        table.setAccessibilityIdentifier("find-results")
+        table.target = self
+        table.doubleAction = #selector(openSelection)
+        scroll.documentView = table
+        scroll.hasVerticalScroller = true
+        addSubview(scroll)
+
+        status.font = .systemFont(ofSize: 12)
+        status.textColor = .secondaryLabelColor
+        status.lineBreakMode = .byTruncatingTail
+        status.setAccessibilityIdentifier("find-status")
+        addSubview(status)
+        openButton.bezelStyle = .rounded
+        openButton.target = self; openButton.action = #selector(openSelection)
+        openButton.keyEquivalent = "\r"
+        openButton.setAccessibilityIdentifier("find-open")
+        addSubview(openButton)
+        archive.bezelStyle = .rounded
+        archive.target = self; archive.action = #selector(archiveSelection)
+        archive.isHidden = true
+        archive.setAccessibilityIdentifier("find-archive")
+        addSubview(archive)
+        collectionFilter.addItem(withTitle: "All collections")
+        NotificationCenter.default.addObserver(self, selector: #selector(refresh),
+            name: Notification.Name("JXTimelineRefresh"), object: nil)
+        refresh()
+    }
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if let window {
+            window.contentMinSize = NSSize(width: 560, height: 310)
+            NotificationCenter.default.addObserver(self, selector: #selector(closeDetail),
+                                                   name: NSWindow.willCloseNotification, object: window)
+        }
+    }
+
+    @objc private func closeDetail() {
+        searchTask?.cancel()
+        collectionsTask?.cancel()
+        fetchTask?.cancel()
+        detailWindow?.close()
+        detailWindow = nil
+    }
+
+    override func layout() {
+        super.layout()
+        let width = bounds.width, top = bounds.height - 42
+        query.frame = NSRect(x: 20,y: top,width: width - 310,height: 26)
+        for (index, button) in [starred,pending,advanced].enumerated() {
+            button.frame = NSRect(x: width - [280,196,98][index],y: top - 1,width: index == 1 ? 96 : 82,height: 28)
+        }
+        let show = advanced.state == .on
+        for (index, filter) in [typeFilter,collectionFilter,timeFilter].enumerated() {
+            filter.isHidden = !show
+            filter.frame = NSRect(x: 18 + CGFloat(index) * 164,y: top - 34,width: 158,height: 26)
+        }
+        scroll.frame = NSRect(x: 10,y: 50,width: width - 20,height: max(0,top - (show ? 98 : 64)))
+        status.frame = NSRect(x: 20,y: 17,width: width - 280,height: 18)
+        archive.frame = NSRect(x: width - 256,y: 12,width: 136,height: 28)
+        openButton.frame = NSRect(x: width - 114,y: 12,width: 98,height: 28)
+    }
+
+    @objc private func refresh() {
+        if advanced.state == .on { reloadCollections() }
+        runSearch()
+    }
+
+    private func reloadCollections() {
+        collectionsTask?.cancel()
+        collectionsTask = Task { [weak self, store] in
+            let names = await Task.detached(priority: .utility) { LocalSearch.collections(store) }.value
+            guard !Task.isCancelled, let self, self.cachedCollections != names else { return }
+            self.cachedCollections = names
+            let selected = self.collectionParam
+            self.collectionFilter.removeAllItems()
+            self.collectionFilter.addItem(withTitle: "All collections")
+            self.collectionFilter.addItems(withTitles: names)
+            if !selected.isEmpty {
+                if names.contains(selected) { self.collectionFilter.selectItem(withTitle: selected) }
+                else { self.runSearch() }
+            }
+        }
+    }
+
+    private var typeParam: String {
+        ["", "text", "link", "image", "pdf", "file"][max(0, typeFilter.indexOfSelectedItem)]
+    }
+    private var collectionParam: String {
+        let index = collectionFilter.indexOfSelectedItem
+        return index > 0 ? collectionFilter.itemTitle(at: index) : ""
+    }
+    private var sinceDate: Date? {
+        let days: TimeInterval
+        switch timeFilter.indexOfSelectedItem {
+        case 1: return Calendar.current.startOfDay(for: Date())
+        case 2: days = 7
+        case 3: days = 30
+        default: return nil
+        }
+        return Date().addingTimeInterval(-days * 86400)
+    }
+    private var sinceParam: String {
+        guard let sinceDate else { return "" }
+        let format = DateFormatter()
+        format.dateFormat = "yyyy-MM-dd"
+        return format.string(from: sinceDate)
+    }
+
+    @objc private func refilter() {
+        needsLayout = true
+        if advanced.state == .on { reloadCollections() }
+        advanced.title = (typeParam.isEmpty && collectionParam.isEmpty && sinceDate == nil) ? "Filter" : "Filter •"
+        runSearch()
+    }
+    func controlTextDidChange(_ obj: Notification) {
+        searchTask?.cancel()
+        searchTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 180_000_000)
+            guard !Task.isCancelled else { return }
+            self?.runSearch()
+        }
+    }
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        if command == #selector(NSResponder.insertNewline(_:)) { runSearch(); return true }
+        if command == #selector(NSResponder.moveDown(_:)) {
+            if !results.isEmpty {
+                table.selectRowIndexes(IndexSet(integer: 0), byExtendingSelection: false)
+                window?.makeFirstResponder(table)
+            }
+            return true
+        }
+        return false
+    }
+
+    private func runSearch() {
+        searchTask?.cancel()
+        let snapshot = query.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        let type = typeParam, since = sinceParam, collection = collectionParam, day = sinceDate
+        let onlyStars = starred.state == .on, onlyPending = pending.state == .on
+        openButton.isEnabled = false
+        let local = Task.detached(priority: .userInitiated) { [store] in
+            try LocalSearch.search(store, query: snapshot, type: type, collection: collection, since: day)
+                .filter { (!onlyStars || $0.starred) && (!onlyPending || $0.category == .pending) }
+        }
+        searchTask = Task { [weak self] in
+            do {
+                let rows = try await withTaskCancellationHandler { try await local.value } onCancel: { local.cancel() }
+                guard let self, !Task.isCancelled else { return }
+                self.results = rows
+                self.reloadRows()
+                self.status.stringValue = rows.isEmpty
+                    ? (snapshot.isEmpty && !onlyStars && !onlyPending && type.isEmpty && collection.isEmpty && day == nil ?
+                       "Capture your first thought from the menu bar" : "No matching records")
+                    : "\(rows.count) on this Mac · Double-click or press Return to open"
+            } catch {
+                if !Task.isCancelled {
+                    self?.results = []
+                    self?.reloadRows()
+                    self?.status.stringValue = error.localizedDescription
+                }
+                return
+            }
+            guard let self, !snapshot.isEmpty, !onlyStars, !onlyPending,
+                  NativeLibrary.matchesScope(self.store, .current) else { return }
+            do {
+                let rows = try await NativeLibrary.lookup(snapshot, connection: .current,
+                                                        type: type, since: since, collectionID: collection)
+                guard !Task.isCancelled else { return }
+                let covered = Set(self.results.filter { $0.kind == "item" }.map(\.id))
+                let uncovered = rows.filter { $0.kind != "items" || !covered.contains($0.id) }
+                self.results.append(contentsOf: uncovered.map { row in
+                    SearchHit(id: row.id, kind: row.kind, source: "Remote",
+                              capturedAt: row.capturedAt,
+                              summary: row.title.isEmpty || row.title == row.id ? RecordLabels.partKindName(row.kind) : row.title,
+                              evidence: ["Server match · " + row.evidence + " · Not on this Mac"],
+                              remote: true, partID: row.partID, record: nil, match: row,
+                              kindLabel: RecordLabels.remoteKindName(row.kind),
+                              timeLabel: RecordLabels.localTime(row.capturedAt),
+                              category: row.timelineKind.flatMap(TimelineKind.init(rawValue:)))
+                })
+                self.reloadRows()
+                self.status.stringValue = uncovered.isEmpty
+                    ? "\(self.results.count) on this Mac · All server matches available"
+                    : "\(self.results.count - uncovered.count) local · \(uncovered.count) additional matches from the server"
+            } catch {
+                if !Task.isCancelled {
+                    self.status.stringValue = "\(self.results.count) local · Remote search failed: " + error.localizedDescription
+                }
+            }
+        }
+    }
+
+    // MARK: table
+    func numberOfRows(in tableView: NSTableView) -> Int { results.count }
+    func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
+        NSHostingView(rootView: TimelineRow(hit: results[row]))
+    }
+
+    private func reloadRows() {
+        results = results.map { ($0, LocalSearch.capturedDate($0.capturedAt) ?? .distantPast) }
+            .sorted { $0.1 > $1.1 }.map { $0.0 }
+        table.deselectAll(nil)
+        table.reloadData()
+        openButton.isEnabled = !results.isEmpty
+    }
+    func tableViewSelectionDidChange(_ notification: Notification) {
+        let local = selectedLocal().count
+        archive.isHidden = local == 0
+        archive.title = local > 1 ? "Archive \(local)…" : "Archive…"
+    }
+
+    private func selectedLocal() -> [SearchHit] {
+        table.selectedRowIndexes.compactMap { row -> SearchHit? in
+            guard row < results.count, !results[row].remote else { return nil }
+            return results[row]
+        }
+    }
+
+    // Open local details directly or retrieve the record using the active device identity.
+    @objc func openSelection() {
+        guard openButton.isEnabled else { return }
+        fetchTask?.cancel()
+        let row = table.selectedRow >= 0 ? table.selectedRow : 0
+        guard row < results.count else { return }
+        let hit = results[row]
+        if hit.remote { fetchRemote(hit) }
+        else if let record = hit.record { showDetail(record, highlight: hit.partID) }
+    }
+
+    private func fetchRemote(_ hit: SearchHit) {
+        let connection = Connection.current
+        guard NativeLibrary.matchesScope(store, connection), !connection.key.isEmpty else {
+            status.stringValue = "Connect a device to retrieve remote records."
+            return
+        }
+        if let match = hit.match, match.kind != "items" {
+            let hosted = NSHostingView(rootView: NativeLegacyView(hit: match, connection: connection, store: store))
+            hosted.frame = NSRect(x: 0, y: 0, width: 570, height: 460)
+            showView(hosted, title: "Earlier records")
+            return
+        }
+        status.stringValue = "Retrieving files from your paired library…"
+        let snapshot = query.stringValue
+        fetchTask?.cancel()
+        fetchTask = Task { [weak self, store] in
+            do {
+                let record = try await NativeLibrary.fetch(hit.id, connection: connection, store: store, match: hit.match)
+                guard let self, !Task.isCancelled, self.window?.isVisible == true,
+                      NativeLibrary.matchesScope(store, connection) else { return }
+                self.showDetail(record, highlight: hit.partID)
+                if self.query.stringValue == snapshot { self.runSearch() }
+            } catch {
+                if !Task.isCancelled { self?.status.stringValue = error.localizedDescription }
+            }
+        }
+    }
+
+    private func showDetail(_ record: LocalRecord, highlight partID: String?) {
+        let view = RecordDetailView(record: record, store: store, highlightPartID: partID)
+        view.onRelated = { [weak self] link in
+            guard let self, link.valid else { return }
+            self.fetchTask?.cancel()
+            if link.kind == "items", let local = try? self.store.records().first(where: { $0.id == link.id }) {
+                self.showDetail(local,highlight: nil)
+            } else {
+                let remote = NativeRemoteHit(id: link.id,title: link.title,evidence: link.reason,
+                                             partID: nil,capturedAt: "",kind: link.kind)
+                self.fetchRemote(SearchHit(id: link.id,kind: link.kind,source: "Remote",capturedAt: "",
+                                           summary: link.title,evidence: [link.reason],remote: true,match: remote))
+            }
+        }
+        showView(view, title: "Record details")
+    }
+
+    private func showView(_ view: NSView, title: String) {
+        if detailWindow == nil {
+            let window = NSWindow(contentRect: view.bounds,
+                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            detailWindow = window
+        }
+        let first = detailWindow?.isVisible != true
+        let size = view.bounds.size
+        detailWindow?.title = title
+        detailWindow?.contentMinSize = NSSize(width: 500,height: 380)
+        detailWindow?.contentView = view
+        if first || (detailWindow?.contentLayoutRect.height ?? 0) < size.height {
+            detailWindow?.setContentSize(size)
+        }
+        if first { detailWindow?.center() }
+        detailWindow?.makeKeyAndOrderFront(nil)
+    }
+
+    // Send JXArchiveLocalRecords only for explicitly selected local rows.
+    @objc private func archiveSelection() {
+        let ids = selectedLocal().map(\.id)
+        guard !ids.isEmpty else { return }
+        ArchiveBridge.archive(ids)
+        status.stringValue = "Requested an archive for \(ids.count) records."
+    }
+}

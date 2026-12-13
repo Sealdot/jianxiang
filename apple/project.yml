@@ -1,0 +1,89 @@
+name: Jianxiang
+options:
+  deploymentTarget: { iOS: "17.0", macOS: "14.0" }
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "3.1.0"
+    CURRENT_PROJECT_VERSION: 4
+    JX_BUNDLE_PREFIX: cn.jianxiang.personal
+    JX_APP_GROUP: group.$(JX_BUNDLE_PREFIX)
+    CODE_SIGN_STYLE: Automatic
+targets:
+  Jianxiang:
+    type: application
+    platform: iOS
+    sources: [iOS, Shared/LocalStore.swift, Shared/BookOCR.swift, Shared/Sync.swift, Shared/NativeLibrary.swift, Shared/NativeLegacyView.swift, Shared/ReceiptView.swift, Shared/ShareImport.swift]
+    dependencies: [{target: JianxiangShare, embed: true}]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JX_BUNDLE_PREFIX).ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_ENTITLEMENTS: Group.entitlements
+    info:
+      path: iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Jianxiang
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations: [en]
+        JXAppGroup: $(JX_APP_GROUP)
+        NSCameraUsageDescription: Take a photo and save it with your note in this library.
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        "UISupportedInterfaceOrientations~ipad": [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        NSLocalNetworkUsageDescription: Sync with the Jianxiang library on your local network.
+        NSAppTransportSecurity: {NSAllowsLocalNetworking: true}
+  JianxiangShare:
+    type: app-extension
+    platform: iOS
+    sources: [Share, Shared/LocalStore.swift, Shared/BookOCR.swift, Shared/Sync.swift, Shared/NativeLibrary.swift, Shared/ReceiptView.swift, Shared/ShareImport.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JX_BUNDLE_PREFIX).ios.share
+        CODE_SIGN_ENTITLEMENTS: Group.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
+    info:
+      path: Share/Info.plist
+      properties:
+        CFBundleDisplayName: Jianxiang
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleLocalizations: [en]
+        JXAppGroup: $(JX_APP_GROUP)
+        NSLocalNetworkUsageDescription: Sync with the Jianxiang library on your local network.
+        NSAppTransportSecurity: {NSAllowsLocalNetworking: true}
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationDictionaryVersion: 2
+              NSExtensionActivationSupportsAttachmentsWithMaxCount: 40
+              NSExtensionActivationSupportsImageWithMaxCount: 40
+              NSExtensionActivationSupportsFileWithMaxCount: 40
+              NSExtensionActivationSupportsWebURLWithMaxCount: 40
+              NSExtensionActivationSupportsText: true
+  JianxiangMac:
+    type: application
+    platform: macOS
+    sources: [Mac, Shared/LocalStore.swift, Shared/BookOCR.swift, Shared/Sync.swift, Shared/NativeLibrary.swift, Shared/NativeLegacyView.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(JX_BUNDLE_PREFIX).mac
+      configs:
+        Debug:
+          CODE_SIGN_IDENTITY: "-"
+        Release:
+          CODE_SIGN_ENTITLEMENTS: MacPairing.entitlements
+    info:
+      path: Mac/Info.plist
+      properties:
+        CFBundleDisplayName: Jianxiang
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSUIElement: true
+schemes:
+  Jianxiang: {build: {targets: {Jianxiang: all}}}
+  JianxiangMac: {build: {targets: {JianxiangMac: all}}}

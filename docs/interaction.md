@@ -1,0 +1,53 @@
+# Interaction guide
+
+## Mac
+
+| Action | Outcome |
+|---|---|
+| Click the book icon or press Control + Option + Space | A compact, focused editor appears. The shortcut can be changed or disabled. |
+| Type or paste | Ordinary text stays editable. Pasted standalone URLs, images or selected files can become parts of one entry. |
+| Shift + Return | Insert a line break. Active composition takes priority over app shortcuts. |
+| Return, keypad Enter, Command + Return or Save | Validate the parts, save under a stable ID and verify the local record. On success, dismiss and briefly show Saved. |
+| Escape or invoke capture again | Keep the draft and dismiss after a successful draft write. |
+| Right-click the icon | Reach Quick Capture, Open Jianxiang, Settings and tools, or Quit. |
+| Open Jianxiang | See one chronological list with search, Starred, To sort and additional filters. Double-click or press Return for detail. |
+| Repair a failure | Re-select or explicitly remove missing parts. For a conflicting ID, choose Save as new to preserve both entries. |
+
+The Mac keeps staged copies in its own store. A replaced part retains its identity while the new bytes go to a fresh file. The draft manifest must be written successfully before the previous staged copy is removed. A draft supports up to 40 parts including text. Each file can be up to 100 MB. Remote limits can differ. Local success is independent of network delivery.
+
+## Web and iPhone
+
+The web home includes a single composer, a search box and a chronological feed. Enter saves, Shift + Enter adds a line, and Escape retains text. Save selected attachments before leaving the page. Browser storage can be cleared by the browser or by a private session ending. Pair a library before collecting anything that needs to be shared. Use Sync & recovery to inspect outstanding transfers.
+
+The iPhone app opens a single navigation stack with capture, a timeline and filters. Detail offers the original, classification and related entries. The share extension receives explicitly shared material. A shared app group must be configured for the app and extension when building for a device.
+
+## Sorting rules for new entries
+
+Use these examples in a fresh library. Original text is preserved including the markers.
+
+| Input | Result | Explanation |
+|---|---|---|
+| `《The Living River》 A second look` | Reading | One distinct book title or one usable OCR title candidate. |
+| `《North》 and 《South》` | To sort | Several distinct titles prevent an automatic match. |
+| `Idea: record the dawn chorus` | Idea | An explicit idea prefix. |
+| `Plan: meet at the pier` | Plan | An explicit plan prefix. |
+| `https://example.org/trails` or a file on its own | Reference | A standalone web address or attachment. |
+| `Blue notebook` | To sort | Insufficient evidence. |
+| User chooses Keep as is | Keep as is | Manual choice persists until changed or reset. |
+
+The first meaningful clause, up to 40 characters, becomes a short headline. Recognized prefixes can be omitted from it. Only the original is authoritative. This is rule-based extraction. It does not infer deadlines, promise reminders or call a language model.
+
+## Associations and corrections
+
+- A single book title shared by entries can link them automatically. On the service a unique matching card title also qualifies. Several matching cards remain suggestions.
+- Shared terms can yield suggestions. Confirm or dismiss them in detail. A suggestion has no effect on category, original content or external archives.
+- Link overrides apply to the entry being edited. Undo immediately to reverse a dismissal. A manual category survives a new original version. Reset it to use the latest automatic result.
+- The service checks the current library, visibility and edit revision. A stale edit returns HTTP 409. Reload before deciding which change to keep.
+- Native local decisions are stored independently of the original upload queue. On paired records, open detail or use retry to reconcile an offline decision. Native stars are local. Independent browser decisions stay in their browser library.
+- Independent storage has no access to remote cards. OCR and available suggestions can differ before processing and synchronization finish.
+
+## Service integration
+
+Authenticated search hits of kind `items` and item detail include `timeline`. `GET /api/search?pending=true` filters before pagination. `GET /api/items/{id}/timeline` returns the current derived result. Send `PUT` to the same route with `revision` and a category, a target, or both. Use `null` to clear a category. A target includes `kind`, `id` and one of `link`, `hide` or `reset` as its action. Supply `X-JX-Library` and `X-JX-Instance` from the paired identity. Keep the bearer credential private.
+
+Facts, terms, edits and link decisions live in additive SQLite tables. Text and OCR processing update the derived index. No edit writes into the original manifest or triggers an export.
