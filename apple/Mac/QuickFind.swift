@@ -260,6 +260,27 @@ private struct TimelineRow: View {
     }
 }
 
+// Opening the timeline from the menu bar must hand off keyboard focus even
+// when the previous application still owns activation.
+@MainActor
+final class TimelineWindow: NSPanel {
+    override var canBecomeKey: Bool { true }
+
+    init(timeline: QuickFindView) {
+        super.init(contentRect: timeline.bounds, styleMask: [.titled, .closable, .resizable, .nonactivatingPanel],
+                   backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        hidesOnDeactivate = false
+        becomesKeyOnlyIfNeeded = false
+        isFloatingPanel = false
+        level = .normal
+        collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        contentView = timeline
+        center()
+    }
+    required init?(coder: NSCoder) { nil }
+}
+
 // Navigate with the arrow keys, press Return to inspect a record and use the paired identity to retrieve remote data.
 @MainActor
 final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
@@ -365,6 +386,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         if let window {
+            window.initialFirstResponder = query
             window.contentMinSize = NSSize(width: 560, height: 310)
             NotificationCenter.default.addObserver(self, selector: #selector(closeDetail),
                                                    name: NSWindow.willCloseNotification, object: window)

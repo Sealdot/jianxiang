@@ -10,8 +10,8 @@
 | Shift + Return | Insert a line break. Active composition takes priority over app shortcuts. |
 | Return, keypad Enter, Command + Return or Save | Validate the parts, save under a stable ID and verify the local record. On success, dismiss and briefly show Saved. |
 | Escape, Command + W or click away | Keep the draft and dismiss after a successful draft write. Escape first cancels any active composition. |
-| Open Jianxiang or Command + F in the editor | Keep the draft and open the timeline. |
-| Quick Capture or Command + N on the timeline | Resume writing without choosing a category. |
+| Open Jianxiang or Command + F in the editor | Keep the draft and focus the timeline search box. Type a query immediately. |
+| Quick Capture or Command + N on the timeline | Return to your draft, even when the cursor is in the search box. |
 | Right-click or Control-click the icon | Reach Quick Capture, Open Jianxiang, Settings and tools, or Quit. |
 | Browse the timeline | See one chronological list with search, Starred, To sort and additional filters. Double-click or press Return for detail. |
 | Repair a failure | Re-select or explicitly remove missing parts. For a conflicting ID, choose Save as new to preserve both entries. |

@@ -41,7 +41,7 @@ An action being delivered to a status item does not establish that its window ap
 1. Start from another app with the menu bar visible. Click the book once. Confirm a single editor remains visible below the icon for at least a second. Type without clicking the text area.
 2. Click the book again. The same text should remain. Press Escape, reopen and verify the draft. During composition, Escape should cancel the candidate before dismissing the editor.
 3. Save with Return. Verify a brief confirmation, one new record and an empty editor on the next click. Press Return on the empty editor and check the record count again.
-4. Attach a file and choose Open Jianxiang. Press Command + N on the timeline. Check the original draft and attachment, then cancel the file picker and resume typing.
+4. Attach a file and press Command + F. Without clicking anywhere, type a query and verify that the search results change. Press Command + N with focus still in search. Check the original draft and attachment, then cancel the file picker and resume typing.
 5. Click another app to leave the editor. Confirm that the other app keeps keyboard focus. Repeat using the keyboard shortcut and a second display. Check right-click and Control-click independently.
 
 ## Manual checklist

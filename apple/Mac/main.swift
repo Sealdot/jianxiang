@@ -290,6 +290,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func presentWindow(_ window: NSWindow) {
+        if let timeline = window as? TimelineWindow {
+            timeline.orderFrontRegardless()
+            timeline.makeKeyAndOrderFront(nil)
+            if let search = timeline.initialFirstResponder { timeline.makeFirstResponder(search) }
+            return
+        }
         NSApp.activate()
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
@@ -302,12 +308,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Search the current library. Merging requires a separate selection in Local libraries.
             let view = QuickFindView(store: store)
             view.onCapture = { [weak self] in self?.present() }
-            let window = NSWindow(contentRect: view.bounds,
-                                  styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            let window = TimelineWindow(timeline: view)
             window.title = "Jianxiang"
-            window.contentView = view
-            window.center()
-            window.isReleasedWhenClosed = false
             findWindow = window
         }
         refreshTimeline()

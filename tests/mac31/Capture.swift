@@ -9,6 +9,22 @@ import AppKit
         var cancelled = false
         let view = try QuickCaptureView(store: store, saved: { saved.append($0) }, cancelled: { cancelled = true })
         // Exercise the real panel without activating an app on a contributor's desktop.
+        let timeline = QuickFindView(store: store)
+        let homeWindow = TimelineWindow(timeline: timeline)
+        defer { homeWindow.close() }
+        precondition(homeWindow.styleMask.contains(.nonactivatingPanel) && homeWindow.canBecomeKey)
+        precondition(!homeWindow.hidesOnDeactivate && !homeWindow.becomesKeyOnlyIfNeeded && homeWindow.level == .normal)
+        let search = homeWindow.initialFirstResponder as! NSSearchField
+        precondition(search.accessibilityIdentifier() == "find-query")
+        _ = homeWindow.makeFirstResponder(search)
+        var requests = 0
+        timeline.onCapture = { requests += 1 }
+        let newNote = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
+            windowNumber: homeWindow.windowNumber, context: nil, characters: "n", charactersIgnoringModifiers: "n",
+            isARepeat: false, keyCode: 45)!
+        precondition(homeWindow.performKeyEquivalent(with: newNote) && requests == 1)
+        precondition(!homeWindow.isVisible && !NSApp.isActive)
+        print("PASS timeline search focus and Command-N routing")
         let opening = InputPanel.Opening(time: 1, front: 5, events: [0, 0])
         precondition(opening.canRetry(at: .init(time: 1.45, front: 5, events: [0, 0])))
         precondition(!opening.canRetry(at: .init(time: 1.05, front: 5, events: [1, 0])))
