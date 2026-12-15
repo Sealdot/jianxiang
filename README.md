@@ -1,75 +1,60 @@
 # Jianxiang
 
-A local-first notebook for the Mac menu bar, iPhone and web. Capture a sentence, a link or a page photo without picking a folder. Open one timeline when you want to find it again.
+A local-first notebook for the Mac menu bar. Save a thought, link or photo without choosing a folder. Search one timeline or follow a book title from one note to the next.
 
-[Download for Mac](https://github.com/Sealdot/jianxiang/releases/latest) · [How it works](docs/interaction.md) · [Design and research](docs/product.md) · [Tests](docs/testing.md)
+**[Download for Mac](https://github.com/Sealdot/jianxiang/releases/latest)** · [Install](docs/setup.md#mac) · [Web](docs/setup.md#web-library) · [iOS&nbsp;source](docs/setup.md#native-builds)
 
-## Try it in a minute
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/quick-capture-mobile.png">
+  <img src="docs/images/quick-capture.png" alt="Mac Quick Capture with a passage from The Living River ready to save">
+</picture>
+</p>
 
-1. Click the book in the Mac menu bar or press **Control + Option + Space**.
-2. Write `《The Living River》 Return at low tide`. Press **Return**. The editor verifies the local save and gets out of the way.
-3. Capture a second passage with the same title. Click the book again and choose **Open Jianxiang**. Open either passage to see the other one.
+**macOS 14 or later** · Apple silicon and Intel · Works offline without an account or server
 
-<img src="docs/images/capture.png" width="560" alt="The Mac Quick Capture editor with a single thought and no category picker">
+The Mac app is ad hoc signed and hasn’t been notarized by Apple. [Back up your library before upgrading](docs/setup.md#mac).
 
-**Shift + Return** inserts a line break. **Escape** keeps a draft. While composing with an input method, finish or cancel the candidate first. Click the book again to resume.
+## Try it with two reading notes
 
-Use **Command + F** in the editor to open the timeline and **Command + N** there to resume writing. Right-click the book for settings and tools.
+1. Click the book in the menu bar or press <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>Space</kbd>.
+2. Save each line as a separate note. Press <kbd>Return</kbd> to save and click the book to write again.
 
-## One timeline
+   `《The Living River》 Find the old ferry`<br>`《The Living River》 Return at low tide`
+3. In [Quick Capture](docs/images/capture.png), press <kbd>⌘ F</kbd> and search for `low tide`. Double-click the result and follow the link to the ferry note.
 
-A short headline and a category help you scan the list. Open a row for the original text and attachments. **To sort** shows just the entries that need a decision. You can keep an entry exactly as it is. An exact book title can connect passages. A shared keyword only suggests a link.
+Jianxiang marks both notes as **Reading** and links them because the titles inside `《 》` match. A shared keyword can suggest a link. You can unlink the notes without changing either original.
 
-![Web timeline with recent captures, search, stars and an optional To sort filter](docs/images/home.png)
+<p>
+<picture>
+  <source media="(max-width: 600px)" srcset="docs/images/same-book-mobile.png">
+  <img src="docs/images/same-book.png" alt="The same example in the web app. The low tide note links to the ferry note and explains that both name the same book.">
+</picture>
+</p>
 
 <details>
-<summary>See a related passage and a manual decision</summary>
+<summary>See the web timeline and how to sort a note</summary>
 
-![The reference to a matching book appears beside the original](docs/images/related.png)
+Scan short headlines and categories in one timeline. Open **To sort** to see just the entries that need a decision.
 
-![Manual category choices are available when reviewing an uncertain note](docs/images/sort.png)
+![Web timeline showing Reading, Plan, Idea and To sort alongside saved notes](docs/images/home.png)
+
+Open a note to see the [original and its links](docs/images/related.png). For an uncategorized note, choose a category or select **Keep as is**. Either way, the original stays searchable.
+
+![A note about a blue field notebook with category choices and Keep as is](docs/images/sort.png)
 
 </details>
 
-## Get the Mac app
+## Pick up where you left off
 
-Requires macOS 14 or later. The [release](https://github.com/Sealdot/jianxiang/releases/latest) contains a universal build for Apple silicon and Intel, plus a checksum. It is ad hoc signed and has no Apple notarization. Gatekeeper may block a downloaded copy. You can build from source in Xcode with your own signing team. The core capture and review workflow works without a service, account or model.
+While writing, press <kbd>⌘ F</kbd> to look up an earlier note, then <kbd>⌘ N</kbd> to return to your draft with its attachments. Use <kbd>Shift</kbd> + <kbd>Return</kbd> for a new line or <kbd>Esc</kbd> to keep the draft for later.
 
-If you already use Jianxiang, quit the older app and back up its local library before upgrading. The default Mac data location uses the same library identity. Do not run two copies against the same store. To try a separate local library with the global shortcut disabled, run the following from the folder containing the extracted app.
+## On iPhone and the web
 
-```sh
-./Jianxiang.app/Contents/MacOS/JianxiangMac --jx-isolated-preview
-```
+[Build the iPhone app](docs/setup.md#native-builds) to share photos and links from other apps, or [run the web app](docs/setup.md#web-library) to write in your browser. Pair devices with a self-hosted library to share new entries. Existing standalone libraries stay separate. [See where your data lives and how to back it up.](docs/setup.md#data-and-backups)
 
-## Run the optional web library
+---
 
-Use Python 3.12 and Node.js 22 with npm on macOS. Start from the repository root.
+When reporting an issue, use sample notes. Keep private text, browser data, pairing codes and credentials out of public reports.
 
-```sh
-python3.12 -m venv .venv
-.venv/bin/python -m pip install -r server/requirements.txt
-npm ci --prefix web
-npm run build --prefix web
-JX_MODEL_PROVIDER=off ./scripts/library start
-```
-
-Open [the local library](http://127.0.0.1:8765) and use the menu to connect the browser with the pairing code printed in the terminal. To display the code again, run `./scripts/library pair-code` in another terminal. Keep the code private. To connect the Mac app, choose **Settings and tools → Connection settings**. A separate local library is never silently merged during pairing.
-
-The service listens on loopback by default. Keep it there unless you have configured a protected connection. Use `./scripts/build-ocr` on a Mac with Xcode for optional image text recognition. `./scripts/build-semantic` enables optional search by meaning when supported by the system.
-
-## Build the native apps
-
-Open [the Xcode project](apple/Jianxiang.xcodeproj) and select **JianxiangMac** for Mac or **Jianxiang** for iOS 17 or later. For device deployment, use your signing team, set a unique `JX_BUNDLE_PREFIX` and enable the corresponding App Group for both the iOS app and its share extension. The checked-in project can be built directly. If you change [project.yml](apple/project.yml), regenerate it with XcodeGen.
-
-## Your data
-
-- Originals stay separate from derived labels, short headlines and links. Automatic sorting uses local rules. The optional draft tools have separate model settings. The command above disables model requests.
-- A Mac record, a browser copy and a paired server library can have different sync states. Check recovery before clearing a browser profile or replacing a device. Stars on native devices are local.
-- The service stores SQLite and files in `.data` by default. Run `./scripts/library backup` to create a server backup. It does not include independent device libraries. Keep backups private. They contain readable originals.
-- External archiving and model-backed drafting can send selected content to configured destinations. Review any existing automation before reconnecting an old library.
-
-## Development
-
-[Reproduce the checks](docs/testing.md) or [read the interaction contract](docs/interaction.md). Use synthetic examples when reporting issues. Please leave private notes, browser data, pairing codes and credentials out of public reports.
-
-Released under the [MIT License](LICENSE).
+[Interaction guide](docs/interaction.md) · [Design decisions](docs/product.md) · [Tests](docs/testing.md) · [MIT](LICENSE)

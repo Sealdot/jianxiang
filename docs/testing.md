@@ -1,6 +1,6 @@
 # Release checks
 
-Use a clean checkout, the dependencies from [the setup guide](../README.md) and a built web client. The service tests generate their own pairing credentials and temporary libraries. The test data is synthetic. Never point a fixture at a personal library.
+Use a clean checkout, the dependencies from [the setup guide](setup.md#web-library) and a built web client. The service tests generate their own pairing credentials and temporary libraries. The test data is synthetic. Never point a fixture at a personal library.
 
 ## Reproduce the automated checks
 
