@@ -40,3 +40,5 @@ Saved records and attachments live in `%LOCALAPPDATA%\Jianxiang\Windows\notes.jx
 ## Verification
 
 `build.ps1 -Test` compiles `Tests.cs` against the finished EXE and runs four separate processes in a unique fixture directory beneath the build output. The checks cover hidden form controls, minimum window size, text and link capture, Unicode, search, file export, writer exclusion, restart, restore into a fresh library, branched follow-ups, repeated restores, ID collisions, rejected damaged input and external file changes. All examples use invented data. The test harness never opens the normal user library or displays a window. Native file dialogs and interactive desktop behavior still merit a manual check on the target system.
+
+The Windows workflow also builds the 4.2.2 writer and opens its test notebook and backup with the current build. The download contains only the unsigned application executable.

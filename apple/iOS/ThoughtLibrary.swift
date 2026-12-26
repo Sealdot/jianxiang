@@ -13,9 +13,22 @@ struct LocalSearchField: Equatable, Sendable {
     func snippet(_ range: Range<String.Index>, limit: Int) -> Self {
         let length = min(limit, value[range].prefix(limit).count)
         let head = min(limit == 640 ? 96 : 22, limit - length)
-        let start = value.index(range.lowerBound, offsetBy: -head, limitedBy: value.startIndex) ?? value.startIndex
-        return Self(label: label, value: String(value[start...].prefix(limit)), partID: partID,
-                    matched: String(value[range].prefix(length)))
+        var start = value.index(range.lowerBound, offsetBy: -head, limitedBy: value.startIndex) ?? value.startIndex
+        let breaks: Set<Character> = ["\n","。","！","？","!","?","."]
+        let prefix = value[start..<range.lowerBound]
+        if let boundary = prefix.lastIndex(where: { breaks.contains($0) }) {
+            start = value.index(after:boundary)
+        } else if start != value.startIndex, let split = prefix.firstIndex(where:\.isWhitespace) {
+            start = value.index(after:split)
+        }
+        while start < range.lowerBound && value[start].isWhitespace { start = value.index(after:start) }
+        var end = value.index(start,offsetBy:limit,limitedBy:value.endIndex) ?? value.endIndex
+        if limit < 640, range.upperBound < end,
+           let newline = value[range.upperBound..<end].firstIndex(where:\.isNewline) {
+            end = newline
+        }
+        return Self(label:label, value:String(value[start..<end]), partID:partID,
+                    matched:String(value[range].prefix(length)))
     }
 
     func evidence(in note: NoteInput) -> Evidence {

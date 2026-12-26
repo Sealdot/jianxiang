@@ -24,6 +24,27 @@ jobs:
           .\windows\build.ps1 -Test -OutDir $out
           $exe = Join-Path $out 'Jianxiang.exe'
           Get-FileHash $exe -Algorithm SHA256 | Select-Object -ExpandProperty Hash
+      - name: Check out the previous Windows writer
+        uses: actions/checkout@v4
+        with:
+          ref: 569cf382b8b8e98c44a8d755cf628a80dcfead37
+          path: baseline
+          sparse-checkout: windows
+          persist-credentials: false
+      - name: Reopen a 4.2.2 notebook and backup in the current desktop build
+        shell: powershell
+        run: |
+          $old = Join-Path $env:RUNNER_TEMP 'Jianxiang-baseline'
+          $new = Join-Path $env:RUNNER_TEMP 'Jianxiang-verified'
+          $library = Join-Path $env:RUNNER_TEMP 'Jianxiang-upgrade'
+          .\baseline\windows\build.ps1 -Test -OutDir $old
+          & "$old\Jianxiang.Tests.exe" seed $library
+          if ($LASTEXITCODE) { throw '4.2.2 seed failed.' }
+          foreach ($phase in @('restart', 'again')) {
+            & "$new\Jianxiang.Tests.exe" $phase $library
+            if ($LASTEXITCODE) { throw "Upgrade failed during $phase." }
+          }
+          Write-Output 'PASS 4.2.2 notebook, backup, attachment and conflict upgrade'
       - uses: actions/upload-artifact@v4
         with:
           name: Jianxiang-Windows-x64

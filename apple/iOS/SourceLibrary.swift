@@ -132,7 +132,8 @@ struct LibraryRow: Identifiable {
             let file = sources[index]
             let name = file.kind == "Link" ? file.url.host : parts.first { $0.id == id }?.filename ?? record.filename
             let place = sources.count > 1 ? "\(file.kind) \(index+1)" : file.kind
-            return [place,field.label,name].compactMap { $0 }.joined(separator:" · ")
+            let type = field.label == "Image text" ? "OCR" : field.label
+            return [place,type == file.kind ? nil : type,name].compactMap { $0 }.joined(separator:" · ")
         }
         if let part = parts.firstIndex(where: { $0.id == id }) { return "\(field.label) · Part \(part+1)" }
         return field.label + " · Saved copy"

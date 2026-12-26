@@ -276,7 +276,12 @@ struct JianxiangApp: App {
         return List {
             Group {
             JournalStyle.title("Library").listRowSeparator(.hidden)
-            TopicStrip().listRowSeparator(.hidden)
+            if query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                TopicStrip().listRowSeparator(.hidden)
+            } else if !knowledge {
+                Text(results.count == 1 ? "1 matching note" : "\(results.count) matching notes")
+                    .font(.subheadline).foregroundStyle(.secondary).listRowSeparator(.hidden)
+            }
             Picker("View",selection:$knowledge) {
                 Text("Notes").tag(false)
                 Text("Knowledge").tag(true)

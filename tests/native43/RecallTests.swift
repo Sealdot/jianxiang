@@ -47,6 +47,8 @@ private final class OfflineVault: PersonalKeyStore {
         let mixed = row(record)
         try check(mixed.note.text == mixed.originalText + "\n\n" + mixed.copy.text,"Unchanged combined note")
         try check(mixed.match(marker)?.partID == b.id && mixed.match("scan-2")?.partID == b.id,"Correct image by OCR or filename")
+        let passage = LocalSearchField(label:"text",value:"End of another sentence. Look for the amber light.\nhttps://example.org",partID:nil)
+        try check(RecallQuery("amber").hit(in:[passage])?.value == "Look for the amber light.","Readable snippet without broken words or the next URL")
         try check(mixed.match("Coastal survey")?.partID == text.id,"Original text part")
         try check(mixed.otherMatches(for:mixed.match("Repeat in both scans")!).map(\.partID) == [b.id],"Same quote in two images can reach either")
         try check(RecallQuery.locate("琥珀航标",in:"琥珀\n航标") != nil,"Chinese OCR line break")
