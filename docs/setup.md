@@ -45,7 +45,13 @@ Pairing leaves existing standalone notes in their original library. To copy Mac 
 
 For optional image text recognition, run `./scripts/build-ocr` on a Mac with Xcode. For search by meaning on supported systems, run `./scripts/build-semantic`.
 
+## Windows
+
+The [Windows 4.2.2 guide](../windows/README.md) covers compiling, local capture, backups and recovery. The app uses a Windows-only library.
+
 ## Native builds
+
+Existing standalone iPhone users should follow the [upgrade checklist](iphone.md#upgrade-without-changing-libraries) before changing signing settings. The table below describes the main project, including the optional share extension.
 
 Open [Jianxiang.xcodeproj](../apple/Jianxiang.xcodeproj) in Xcode and choose a scheme.
 

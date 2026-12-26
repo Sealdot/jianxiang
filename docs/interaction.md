@@ -22,7 +22,11 @@ The Mac keeps staged copies in its own store. A replaced part retains its identi
 
 The web home includes a single composer, a search box and a chronological feed. Enter saves, Shift + Enter adds a line, and Escape retains text. Save selected attachments before leaving the page. Browser storage can be cleared by the browser or by a private session ending. Pair a library before collecting anything that needs to be shared. Use Sync & recovery to inspect outstanding transfers.
 
-The iPhone app opens a single navigation stack with capture, a timeline and filters. Detail offers the original, classification and related entries. The share extension receives explicitly shared material. A shared app group must be configured for the app and extension when building for a device.
+On iPhone, capture in Focus, then use Library to filter notes, read attachments, review individual links or import verified text. [See the iPhone guide](iphone.md) for the difference between fetching a source and sending text to a model. The standalone build supports Shortcuts. Sharing from other apps requires the App Group build.
+
+## Windows
+
+Press **Ctrl+Enter** to save. Use **Ctrl+F** to search and **Ctrl+N** to return to capture. Add follow-ups to preserve original text. The [Windows guide](../windows/README.md) explains backup and restore.
 
 ## Sorting rules for new entries
 

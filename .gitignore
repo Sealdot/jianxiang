@@ -15,3 +15,14 @@ xcuserdata/
 .data-backups/
 *.xcuserstate
 *.xcarchive/
+
+# Local development signatures and device artifacts
+*.mobileprovision
+*.provisionprofile
+*.p12
+*.ipa
+*.xcuserdatad/
+windows/bin/
+windows/obj/
+windows/*.exe
+windows/*.jxw*

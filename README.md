@@ -1,8 +1,8 @@
 # Jianxiang
 
-A local-first notebook for the Mac menu bar. Save a thought, link or photo without choosing a folder. Search one timeline or follow a book title from one note to the next.
+A local-first notebook for Mac, iPhone, Windows and the web. Save a thought, link or photo without choosing a folder. Search one timeline or follow a book title from one note to the next.
 
-**[Download for Mac](https://github.com/Sealdot/jianxiang/releases/latest)** · [Install](docs/setup.md#mac) · [Web](docs/setup.md#web-library) · [iOS&nbsp;source](docs/setup.md#native-builds)
+**[Download for Mac](https://github.com/Sealdot/jianxiang/releases/latest)** · [Install](docs/setup.md#mac) · [Web](docs/setup.md#web-library) · [iPhone 4.2.2](docs/iphone.md) · [Windows 4.2.2](windows/README.md)
 
 <p>
 <picture>
@@ -11,7 +11,7 @@ A local-first notebook for the Mac menu bar. Save a thought, link or photo witho
 </picture>
 </p>
 
-**macOS 14 or later** · Apple silicon and Intel · Works offline without an account or server
+**Mac download · macOS 14 or later** · Apple silicon and Intel · Works offline without an account or server
 
 The Mac app is ad hoc signed and hasn’t been notarized by Apple. [Back up your library before upgrading](docs/setup.md#mac).
 
@@ -49,7 +49,13 @@ Open a note to see the [original and its links](docs/images/related.png). For an
 
 While writing, press <kbd>⌘ F</kbd> to look up an earlier note, then <kbd>⌘ N</kbd> to return to your draft with its attachments. Use <kbd>Shift</kbd> + <kbd>Return</kbd> for a new line or <kbd>Esc</kbd> to keep the draft for later.
 
+## On Windows
+
+[Build the Windows desktop app](windows/README.md) to capture and search offline, add follow-ups and restore backups. It uses a separate local library. Windows backups cannot be opened by the Apple apps.
+
 ## On iPhone and the web
+
+[Read sources on iPhone](docs/iphone.md) one link or attachment at a time. Version 4.2.2 keeps previously added text with the note and can repair missing text after a library merge. Use the [standalone upgrade checklist](docs/iphone.md#upgrade-without-changing-libraries) if you already have an independent installation.
 
 [Build the iPhone app](docs/setup.md#native-builds) to share photos and links from other apps, or [run the web app](docs/setup.md#web-library) to write in your browser. Pair devices with a self-hosted library to share new entries. Existing standalone libraries stay separate. [See where your data lives and how to back it up.](docs/setup.md#data-and-backups)
 

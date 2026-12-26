@@ -460,9 +460,15 @@ struct TimelineFact {
     let text: String
     private let suggest: Bool
 
+    func displayTitle(_ cached: String?) -> String {
+        guard let cached, !cached.isEmpty else { return summary }
+        if summary.hasPrefix(cached + "，") || summary.hasPrefix(cached + ",") { return summary }
+        return cached
+    }
+
     init(raw: String, ocr: String = "", candidates: [String] = [], file: String? = nil, link: String? = nil) {
         func normalized(_ value: String) -> String {
-            value.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{300A}\u{300B}")))
+            value.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "《》")))
         }
         let words = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let title = words.isEmpty ? (link ?? file ?? ocr) : words
@@ -471,24 +477,31 @@ struct TimelineFact {
         var titles = Set<String>()
         for candidate in candidates {
             let clean = normalized(candidate)
-            if (1...80).contains(clean.count), !clean.contains("://"), !clean.contains("\u{300A}"), !clean.contains("\u{300B}") {
+            if (1...80).contains(clean.count), !clean.contains("://"), !clean.contains("《"), !clean.contains("》") {
                 titles.insert(clean)
             }
         }
-        for part in source.split(separator: "\u{300A}", omittingEmptySubsequences: false).dropFirst() {
-            guard let close = part.firstIndex(of: "\u{300B}") else { continue }
+        for part in source.split(separator: "《", omittingEmptySubsequences: false).dropFirst() {
+            guard let close = part.firstIndex(of: "》") else { continue }
             let clean = normalized(String(part[..<close]))
             if (1...80).contains(clean.count) { titles.insert(clean) }
             if titles.count > 1 { break }
         }
         book = titles.count == 1 ? titles.first : nil
-        let folded = words.replacingOccurrences(of: "\u{FF1A}", with: ":").lowercased()
+        let folded = words.replacingOccurrences(of: "：", with: ":").lowercased()
         let prefix = ["\u{60F3}\u{6CD5}:", "idea:", "\u{8BA1}\u{5212}:", "plan:"].first(where: { folded.hasPrefix($0) })
         let headline = prefix.map { String(title.dropFirst($0.count)) } ?? title
-        let clause = headline.split(whereSeparator: { $0.isNewline || "\u{3002}\u{FF01}\u{FF1F}!?\u{FF1B};\u{FF0C},".contains($0) })
+        #if os(macOS)
+        // Keep the Mac 3.1 timeline and its paired service on first-clause titles.
+        let separators = "。！？!?；;，,"
+        #else
+        let separators = "。！？!?；;"
+        #endif
+        let clause = headline.split(whereSeparator: { $0.isNewline || separators.contains($0) })
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first(where: { !$0.isEmpty })
         let lead = words.isEmpty ? book ?? clause ?? "Original" : clause ?? words
-        summary = lead.prefix(41).count <= 40 ? lead : String(lead.prefix(39)) + "…"
+        let trimmed = String(lead).trimmingCharacters(in: CharacterSet(charactersIn: ",，"))
+        summary = trimmed.prefix(41).count <= 40 ? (trimmed.isEmpty ? String(lead.prefix(40)) : trimmed) : String(trimmed.prefix(39)) + "…"
         if titles.count > 1 {
             category = .pending
             reason = "Multiple book titles found. Choose a link manually."

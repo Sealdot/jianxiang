@@ -30,13 +30,19 @@ actor SyncEngine {
     func flush(_ store: LocalStore, connection: Connection) async -> String? {
         guard !active else { requestedAgain = true; return nil }
         guard let records=try? store.records() else {return "Cannot read the local record. Keep the library folder intact."}
-        guard records.contains(where:store.pending) else {return nil}
+        guard records.contains(where:store.readyToSync) else {return nil}
         needsPairing = false
         minimumDelay = 0
         guard let target = connection.identity, !target.libraryId.isEmpty, !target.serverInstanceId.isEmpty,
               !connection.key.isEmpty else {
             needsPairing = true
+            #if os(iOS)
+            return connection.identity == nil
+                ? "Saved on this iPhone. This library isn’t synced."
+                : "Saved on this iPhone. Reconnect to your Mac to sync."
+            #else
             return "Waiting to reconnect to your paired library. Your files are safe here."
+            #endif
         }
         do { try connection.validate() }
         catch { needsPairing = true; return error.localizedDescription }
@@ -76,7 +82,7 @@ actor SyncEngine {
         repeat {
             requestedAgain = false
             do {
-                for record in try store.records().reversed() where store.pending(record) {
+                for record in try store.records().reversed() where store.readyToSync(record) {
                     let blocked=store.file(record,"sync-problem")
                     if let message=try? String(contentsOf:blocked,encoding:.utf8) {
                         if let op=try? String(contentsOf:store.file(record,"conflict-id"),encoding:.utf8),

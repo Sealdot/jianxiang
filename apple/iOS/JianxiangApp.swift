@@ -1,123 +1,6 @@
 import SwiftUI
 import QuickLook
 
-// Retain the matching field and original part when searching the offline library.
-struct LocalSearchField {
-    let label: String
-    let value: String
-    let partID: String?
-}
-
-struct LibraryRow: Identifiable {
-    let record: LocalRecord
-    let parts: [ItemPart]
-    let title: String
-    let category: TimelineKind
-    let starred: Bool
-    let caption: String
-    let media: Set<String>
-    let captured: Date?
-    let collections: [String]
-    let searchFields: [LocalSearchField]
-    var id: String { record.id }
-
-    static func category(_ kind: String) -> String {
-        switch kind {
-        case "thought", "text": return "Text"
-        case "link": return "Link"
-        case "image": return "Image"
-        case "pdf", "file": return "Document"
-        default: return "Record"
-        }
-    }
-
-    static func instant(_ stamp: String) -> Date? {
-        (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(stamp))
-            ?? (try? Date.ISO8601FormatStyle().parse(stamp))
-    }
-
-    private static func basis(for record: LocalRecord, parts: [ItemPart]) -> String {
-        if record.kind != "item" {
-            if let url = record.url { return url }
-            if let text = record.text { return String(text.prefix(80)) }
-            return record.filename ?? "Bookmark"
-        }
-        for part in parts where part.kind == "text" {
-            if let text = part.text?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !text.isEmpty {
-                return String(text.prefix(80))
-            }
-        }
-        for part in parts where part.kind == "link" {
-            if let url = part.url { return url }
-        }
-        return parts.first?.filename ?? "Multiple parts"
-    }
-
-    private static func sidecarText(_ store: LocalStore, _ record: LocalRecord,
-                                    _ partID: String, _ prefix: String) -> String? {
-        try? String(contentsOf: store.file(record, prefix + partID + ".txt"), encoding: .utf8)
-    }
-
-    init(record: LocalRecord, store: LocalStore) {
-        self.record = record
-        let manifest: [ItemPart] = record.kind == "item"
-            ? (try? store.itemManifest(record)) ?? [] : []
-        parts = manifest
-        var media = Set<String>()
-        if manifest.isEmpty {
-            media.insert(Self.category(record.kind))
-        } else {
-            for part in manifest { media.insert(Self.category(part.kind)) }
-            if manifest.count > 1 { media.insert("Mixed") }
-        }
-        self.media = media
-        captured = Self.instant(record.capturedAt)
-        collections = NativeLibrary.collections(record, store: store)
-        let fact = TimelineFact(record, store: store, parts: manifest)
-        let state = (try? TimelineState.read(store,record.id)) ?? TimelineState()
-        category = state.category(fact)
-        starred = state.starred
-        title = state.synced?.summary ?? fact.summary
-        let raw = Self.basis(for: record, parts: manifest)
-        caption = raw.contains(title) ? "" : raw
-        var fields: [LocalSearchField] = []
-        func index(_ label: String, _ value: String?, part: String? = nil) {
-            if let value, !value.isEmpty { fields.append(.init(label: label, value: value, partID: part)) }
-        }
-        for part in manifest {
-            index("Original text", part.text, part: part.id)
-            index("Link", part.url, part: part.id)
-            index("Original filename", part.filename, part: part.id)
-            index("Recognized text", Self.sidecarText(store, record, part.id, "ocr-"), part: part.id)
-            index("Suggested title", Self.sidecarText(store, record, part.id, "candidate-"), part: part.id)
-        }
-        index("Original text", record.text)
-        index("Link", record.url)
-        index("Original filename", record.filename)
-        index("Recognized text", store.recognized(record)?.text)
-        index("Title", title)
-        index("Category", category.label)
-        index("Confirm book title", store.confirmedTitle(record))
-        index("Source", record.source)
-        index("Personal hint", try? store.clueOperations(record).last?.changes["clue"])
-        collections.forEach { index("Collection", $0) }
-        NativeLibrary.annotations(record, store: store).forEach { index("Tags and description", $0) }
-        searchFields = fields
-    }
-
-    func match(_ query: String) -> LocalSearchField? {
-        guard !query.isEmpty else { return nil }
-        for field in searchFields {
-            guard let range = field.value.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
-            let prefix = field.value[..<range.lowerBound].suffix(18)
-            let rest = field.value[range.lowerBound...].prefix(max(60, query.count))
-            return .init(label: field.label, value: String(prefix) + String(rest), partID: field.partID)
-        }
-        return nil
-    }
-}
-
 enum MediaFilter: String, CaseIterable, Identifiable {
     case all = "All", text = "Text", link = "Link", image = "Image", document = "Document", mixed = "Mixed"
     var id: String { rawValue }
@@ -144,11 +27,11 @@ struct FilterBar: View {
     var body: some View {
         HStack(spacing: 14) {
             Menu {
-                Picker("Type", selection: $media) {
+                Picker("Media", selection: $media) {
                     ForEach(MediaFilter.allCases) { Text($0.rawValue).tag($0) }
                 }
             } label: {
-                Label("Type · " + media.rawValue, systemImage: "line.3.horizontal.decrease.circle")
+                Label("Media · " + media.rawValue, systemImage: "line.3.horizontal.decrease.circle")
             }.accessibilityIdentifier("filter-media")
             Menu {
                 Picker("Date", selection: $date) {
@@ -164,7 +47,7 @@ struct FilterBar: View {
                         ForEach(collections, id: \.self) { Text($0).tag($0) }
                     }
                 } label: {
-                    Label("Collection · " + (collection.wrappedValue == "all" ? "All" : collection.wrappedValue),
+                    Label("Collection ·" + (collection.wrappedValue == "all" ? "All" : collection.wrappedValue),
                           systemImage: "tray.full")
                 }.accessibilityIdentifier("filter-collection")
             }
@@ -188,9 +71,13 @@ final class Inbox: ObservableObject {
     var store: LocalStore?
     private var auto: AutoSync?
     private var recognizing = false
+    private var deferredSync: Task<Void, Never>?
+    private var scheduledDeadline: Date?
     init() { reconnect() }
     func reconnect() {
         auto?.stop()
+        deferredSync?.cancel()
+        scheduledDeadline = nil
         do { store = try LocalStore.open() }
         catch { store = nil; message = error.localizedDescription }
         paired = Connection.current.identity != nil
@@ -209,7 +96,7 @@ final class Inbox: ObservableObject {
         let root = current.root.standardizedFileURL
         var list: [NamedStore] = []
         if let local = try? LocalStore.standalone(), local.root.standardizedFileURL != root {
-            list.append(NamedStore(name: "Standalone library", store: local))
+            list.append(NamedStore(name: "On this iPhone", store: local))
         }
         for (scope, store) in (try? LocalStore.boundLibraries()) ?? []
         where store.root.standardizedFileURL != root {
@@ -224,6 +111,23 @@ final class Inbox: ObservableObject {
                 .sorted { ($0.captured ?? .distantPast) > ($1.captured ?? .distantPast) }
         }
         catch { message = error.localizedDescription }
+        // Also reschedule holds found after a relaunch, including when the
+        // original composer has gone away. Only inspect just-created rows.
+        let now = Date()
+        let deadline = rows.prefix { ($0.captured ?? .distantPast) > now.addingTimeInterval(-60) }
+            .compactMap { store.undoDeadline($0.record) }.filter { $0 > now }.min()
+        if scheduledDeadline != deadline {
+            deferredSync?.cancel()
+            scheduledDeadline = deadline
+            if let deadline {
+                deferredSync = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow) + 0.1))
+                    guard !Task.isCancelled else { return }
+                    self?.scheduledDeadline = nil
+                    self?.kick()
+                }
+            }
+        }
     }
     func resume() {
         refresh()
@@ -257,9 +161,39 @@ final class Inbox: ObservableObject {
 @main
 struct JianxiangApp: App {
     @StateObject private var inbox = Inbox()
+    var body: some Scene {
+        WindowGroup {
+            if let store = inbox.store {
+                Notebook(inbox:inbox,store:store)
+                    .id(store.root)
+            } else {
+                ContentUnavailableView {
+                    Label("Library unavailable",systemImage:"lock")
+                } description: {
+                    Text(inbox.message)
+                } actions: {
+                    Button("Retry") { inbox.reconnect() }
+                }
+            }
+        }
+    }
+}
+
+@MainActor private struct Notebook: View {
+    @ObservedObject var inbox: Inbox
+    @StateObject private var mind: ThinkingSession
+    let store: LocalStore
     @Environment(\.scenePhase) private var scenePhase
+    @State private var knowledge = false
+    @State private var classification = ""
+    init(inbox:Inbox,store:LocalStore) {
+        self.inbox = inbox
+        self.store = store
+        _mind = StateObject(wrappedValue:ThinkingSession(root:store.root))
+    }
     @State private var settings = false
-    @State private var capture = false
+    @State private var showShortcutHelp = false
+    @State private var firstLibrary = true
     @State private var starsOnly = false
     @State private var pendingOnly = false
     @State private var showFilters = false
@@ -276,51 +210,42 @@ struct JianxiangApp: App {
 
     private var filtered: [LibraryRow] {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let scope = mind.libraryTopic.map { Set($0.members) }
         return inbox.rows.filter { row in
+            if let scope, !scope.contains(row.id) { return false }
+            let thought = mind.state.readings[row.id]?.thought
+            if !classification.isEmpty && classification != thought?.category { return false }
             if starsOnly && !row.starred { return false }
             if pendingOnly && row.category != .pending { return false }
             if media != .all && !row.media.contains(media.rawValue) { return false }
             if let since = date.since, (row.captured ?? .distantPast) < since { return false }
             if collection != "all" && !row.collections.contains(collection) { return false }
-            return needle.isEmpty || row.match(needle) != nil
+            if needle.isEmpty || row.match(needle) != nil { return true }
+            let topics = mind.index.topics.filter { $0.members.contains(row.id) }.map(\.name)
+            let extra = [thought?.takeaway, thought?.title, thought?.category].compactMap { $0 }
+            return (extra + topics).contains { $0.localizedCaseInsensitiveContains(needle) }
         }
-    }
-
-    private func rowLabel(_ row: LibraryRow, hit: LocalSearchField?) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
-            HStack {
-                if let captured = row.captured {
-                    Text(captured, format: .dateTime.month().day().hour().minute())
-                        .font(.caption.monospacedDigit())
-                }
-                if row.starred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("Starred") }
-                Spacer()
-                TimelineBadge(kind: row.category)
-            }.foregroundStyle(.secondary)
-            Text(row.title).font(.headline).lineLimit(2)
-            if let hit {
-                Text(hit.label + " · " + hit.value).font(.callout).foregroundStyle(.secondary).lineLimit(2)
-            } else if !row.caption.isEmpty {
-                Text(row.caption).font(.callout).foregroundStyle(.secondary).lineLimit(2)
-            }
-        }.padding(.vertical, 6)
     }
 
     private var filters: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Toggle(isOn: $starsOnly) { Label("Stars", systemImage: starsOnly ? "star.fill" : "star") }
+                Toggle(isOn: $starsOnly) { Label("Starred", systemImage: starsOnly ? "star.fill" : "star") }
                     .accessibilityIdentifier("timeline-stars")
-                Toggle(isOn: $pendingOnly) { Label("To sort", systemImage: "circle.dotted") }
+                Toggle(isOn: $pendingOnly) { Label("Unsorted", systemImage: "circle.dotted") }
                     .accessibilityIdentifier("timeline-pending")
                 Spacer()
                 Button { showFilters.toggle() } label: {
                     Image(systemName: media != .all || date != .all || collection != "all"
                           ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.title3)
-                }.buttonStyle(.borderless).accessibilityLabel("Filter")
+                }.buttonStyle(.borderless).accessibilityLabel("Filters").accessibilityIdentifier("timeline-filters")
             }.toggleStyle(.button).font(.subheadline)
             if showFilters {
+                Picker("AI category",selection:$classification) {
+                    Text("All categories").tag("")
+                    ForEach(Thought.categories,id:\.self) { Text($0).tag($0) }
+                }.pickerStyle(.menu)
                 ScrollView(.horizontal, showsIndicators: false) {
                     FilterBar(media: $media, date: $date, collections: allCollections, collection: $collection)
                 }
@@ -331,95 +256,137 @@ struct JianxiangApp: App {
         }.padding(.vertical, 4)
     }
 
-    private var timeline: some View {
+    private var library: some View {
         let rows = filtered
         return List {
-            filters.listRowSeparator(.hidden)
-            if rows.isEmpty {
-                if inbox.rows.isEmpty {
-                    ContentUnavailableView("Capture your first thought", systemImage: "square.and.pencil",
-                        description: Text("Tap + in the upper right or share something to Jianxiang from another app."))
-                        .listRowSeparator(.hidden)
-                } else {
-                    ContentUnavailableView("No matching records", systemImage: "magnifyingglass",
-                        description: Text("Try different keywords or clear the filters."))
-                        .listRowSeparator(.hidden)
-                    Button("Clear search and filters") {
+            Group {
+            JournalStyle.title("Library").listRowSeparator(.hidden)
+            TopicStrip().listRowSeparator(.hidden)
+            Picker("View",selection:$knowledge) {
+                Text("Notes").tag(false)
+                Text("Knowledge").tag(true)
+            }.pickerStyle(.segmented).listRowSeparator(.hidden)
+            if knowledge {
+                KnowledgeList(query:query)
+            } else {
+                SourceLauncher(rows:rows).listRowSeparator(.hidden)
+                BatchLauncher(rows:rows, filtered:rows.count != inbox.rows.count)
+                    .listRowSeparator(.hidden)
+                filters.listRowSeparator(.hidden)
+                if rows.isEmpty {
+                    ContentUnavailableView("No notes here", systemImage:"magnifyingglass",
+                        description:Text("Write a note in Focus or adjust your filters."))
+                    Button("Clear filters") {
                         query = ""; media = .all; date = .all; collection = "all"
-                        starsOnly = false; pendingOnly = false
+                        starsOnly = false; pendingOnly = false; mind.topicID = nil; classification = ""
                     }
                 }
-            }
-            if let store = inbox.store {
                 ForEach(rows) { row in
-                    let hit = row.match(query.trimmingCharacters(in: .whitespacesAndNewlines))
-                    NavigationLink {
-                        LocalRecordDetail(store: store, record: row.record, sync: inbox.kick, highlightPartID: hit?.partID)
-                            .navigationTitle("Record").navigationBarTitleDisplayMode(.inline)
-                            .onDisappear { inbox.refresh() }
-                    } label: { rowLabel(row, hit: hit) }
-                        .accessibilityIdentifier("capture-" + row.id)
+                    NoteLink(row:row,hit:row.match(query.trimmingCharacters(in:.whitespacesAndNewlines)))
                 }
             }
-        }.listStyle(.plain)
+            }.listRowBackground(JournalStyle.paper)
+        }.listStyle(.plain).scrollContentBackground(.hidden).background(JournalStyle.paper)
+            .environment(\.defaultMinListRowHeight, 32)
+            .scrollDismissesKeyboard(.interactively)
+            .searchable(text:$query,prompt:"Search notes, topics and insights")
     }
 
     private var libraryMenu: some View {
         Menu {
+            Button("Settings",systemImage:"gearshape") { mind.showSettings = true }
+            Button("Set up Shortcuts", systemImage: "bolt.circle") { showShortcutHelp = true }
+                .accessibilityIdentifier("shortcut-setup")
+            Divider()
             if inbox.paired {
-                Button("Synced and earlier records", systemImage: "books.vertical") { remote = true }
+                Button("Synced library & originals", systemImage: "books.vertical") { remote = true }
                     .accessibilityIdentifier("remote-library")
             }
             if !inbox.mergeSources.isEmpty {
                 Button("Merge local libraries", systemImage: "arrow.triangle.merge") { merge = true }
                     .accessibilityIdentifier("merge-entry")
             }
-            Button(inbox.paired ? "Manage library" : "Connect", systemImage: "network") { settings = true }
+            Button(inbox.paired ? "Manage connection" : "Connect to Mac", systemImage: "network") { settings = true }
                 .accessibilityIdentifier("connect-entry")
-        } label: { Label("Library", systemImage: "ellipsis.circle") }
+        } label: { Label("More", systemImage: "ellipsis.circle") }
+            .accessibilityIdentifier("library-menu")
     }
 
-    var body: some Scene {
-        WindowGroup {
-            NavigationStack {
-                timeline
-                    .navigationTitle("Jianxiang")
-                    .searchable(text: $query, prompt: "Notes, books, categories, files")
-                    .toolbar {
-                        ToolbarItem(placement: .topBarLeading) { libraryMenu }
-                        ToolbarItem(placement: .topBarTrailing) {
-                            Button("Quick Capture", systemImage: "plus") { capture = true }
-                                .disabled(inbox.store == nil).accessibilityIdentifier("quick-capture")
-                        }
+    private func refreshIndex(_ rows:[LibraryRow]) {
+        guard inbox.store?.root == store.root else { return }
+        var holds: [String: Date] = [:]
+        for row in rows where (row.captured ?? .distantPast).timeIntervalSinceNow > -60 {
+            holds[row.id] = store.undoDeadline(row.record)
+        }
+        mind.sync(rows.map(\.note),deadlines:holds)
+    }
+    private var pages: some View {
+        TabView(selection:$mind.tab) {
+            FocusPane()
+                .safeAreaInset(edge:.bottom,spacing:0) {
+                    CaptureBar(store:store,focusInitially:firstLibrary,saved:{ id in
+                        guard inbox.store?.root == store.root else { return }
+                        inbox.resume()
+                        refreshIndex(inbox.rows)
+                        if let row = inbox.rows.first(where:{ $0.id==id }), !row.sources.isEmpty {
+                            mind.captureSources(row,store:store,refresh:{ [inbox] in inbox.refresh() })
+                        } else { mind.captured(id) }
+                    }, refresh:{
+                        if inbox.store?.root == store.root { inbox.refresh() }
+                    },isShown:{ id in inbox.rows.contains { $0.id == id } },sync:inbox.kick)
+                }
+                .tabItem { Label("Focus",systemImage:"circle.circle") }.tag(JournalTab.focus)
+            library.tabItem { Label("Library",systemImage:"books.vertical") }.tag(JournalTab.library)
+            AskPane().tabItem { Label("Ask",systemImage:"bubble.left") }.tag(JournalTab.ask)
+        }
+        .onChange(of:mind.tab) { previous, newValue in
+            if previous == .focus { firstLibrary = false }
+            if newValue == .library, mind.topicID != nil {
+                knowledge = false; query = ""; classification = ""; collection = "all"
+                media = .all; date = .all; starsOnly = false; pendingOnly = false
+            }
+        }
+    }
+
+    var body: some View {
+        NavigationStack {
+            pages
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement:.topBarLeading) { libraryMenu }
+                    ToolbarItem(placement:.principal) {
+                        Text("Jianxiang").font(.system(.headline,design:.serif)).foregroundStyle(JournalStyle.ink)
                     }
-                    .navigationDestination(isPresented: $remote) {
-                        if let store = inbox.store {
-                            RemoteLibraryView(store: store, synced: { inbox.refresh(); inbox.kick() })
-                        }
+                    ToolbarItemGroup(placement:.topBarTrailing) {
+                        Button { showShortcutHelp = true } label: { Image(systemName:"bolt.circle") }
+                            .accessibilityLabel("Shortcuts").accessibilityIdentifier("shortcut-help")
+                        Button { mind.showSettings = true } label: { Image(systemName:"gearshape") }
+                            .accessibilityLabel("Settings").accessibilityIdentifier("ai-settings")
                     }
-                    .navigationDestination(isPresented: $merge) {
-                        if let store = inbox.store {
-                            MergeView(current: store, sources: inbox.mergeSources,
-                                      merged: { inbox.refresh(); inbox.kick() })
-                        }
-                    }
-                    .sheet(isPresented: $capture) {
-                        if let store = inbox.store {
-                            CaptureSheet(store: store) { _ in
-                                inbox.resume()
-                            }
-                        }
-                    }
-                    .sheet(isPresented: $settings) {
-                        ConnectionForm {
-                            query = ""; media = .all; collection = "all"; date = .all
-                            starsOnly = false; pendingOnly = false
-                            inbox.reconnect(); inbox.resume()
-                        }
-                    }
-                    .onAppear { inbox.resume() }
-                    .onChange(of: scenePhase) { _, phase in if phase == .active { inbox.resume() } }
-            }.tint(.teal)
+                }
+                .navigationDestination(isPresented:$remote) {
+                    RemoteLibraryView(store:store,synced:{ inbox.refresh(); inbox.kick() })
+                }
+                .navigationDestination(isPresented:$merge) {
+                    MergeView(current:store,sources:inbox.mergeSources,merged:{ inbox.refresh(); inbox.kick() })
+                }
+        }
+        .sheet(isPresented:$mind.showSettings) { AISettings() }
+        .sheet(isPresented:$showShortcutHelp) { ShortcutHelp() }
+        .sheet(isPresented:$settings) {
+            ConnectionForm { firstLibrary = false; inbox.reconnect(); inbox.resume() }
+        }
+        .alert("Jianxiang",isPresented:Binding(get:{ !mind.issue.isEmpty },set:{ if !$0 { mind.issue = "" } })) {
+            Button("OK") { mind.issue = "" }
+        } message: { Text(mind.issue) }
+        .environmentObject(inbox).environmentObject(mind).tint(JournalStyle.accent)
+        .onReceive(inbox.$rows) { refreshIndex($0) }
+        .onReceive(NotificationCenter.default.publisher(for:QuickCapture.changed)) { _ in inbox.resume() }
+        .onAppear { inbox.resume(); mind.resume() }
+        .onDisappear { mind.pauseSources(); mind.suspend() }
+        .onChange(of:scenePhase) { _, phase in
+            if phase == .active { inbox.resume(); mind.resume() }
+            else if phase == .background { mind.pauseSources(); mind.pauseBatch(background:true) }
         }
     }
 }
@@ -447,12 +414,12 @@ struct ConnectionForm: View {
                 if let identity {
                     Section("Connected library") {
                         LabeledContent("Library", value: identity.profile ?? identity.libraryId)
-                        LabeledContent("Server", value: String(identity.serverInstanceId.prefix(8)))
+                        LabeledContent("Server instance", value: String(identity.serverInstanceId.prefix(8)))
                         Button("Disconnect", role: .destructive) { confirmDisconnect = true }
                             .accessibilityIdentifier("disconnect")
                     }
                 }
-                Section("Jianxiang server on your Mac") {
+                Section("Jianxiang on Mac") {
                     TextField("https://hub.example.com", text: $address).keyboardType(.URL)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .accessibilityIdentifier("connect-address")
@@ -460,11 +427,11 @@ struct ConnectionForm: View {
                         .textContentType(.oneTimeCode).textInputAutocapitalization(.never)
                         .autocorrectionDisabled().accessibilityIdentifier("connect-code")
                 }
-                Text("Enter the HTTPS address and pairing code. You decide when to connect. Unpaired records stay on this device.")
+                Text("Enter the server’s HTTPS address and pairing code. Unpaired notes stay on this device.")
                 #if DEBUG
-                Text("For local development, enter your Mac’s local address and port, such as http://192.168.1.10:8765.")
+                Text("On a trusted development network you can use a local address such as http://192.168.1.10:8765.")
                 #endif
-                if needSwitch { Toggle("Confirm library switch", isOn: $switchApproved) }
+                if needSwitch { Toggle("Switch to another library", isOn: $switchApproved) }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
                 Button(checking ? "Connecting…" : "Connect") {
                     let config = Connection(address: address.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -475,7 +442,7 @@ struct ConnectionForm: View {
                         do {
                             let paired = try await config.pair(name: "iPhone")
                             if let old = Connection.current.identity, old != paired.identity, !switchApproved {
-                                problem = "The library or server changed. Your existing records and queue will stay intact. Confirm and reconnect."
+                                problem = "The library or server changed. Existing notes and queues will stay on this device. Confirm the switch to reconnect."
                                 needSwitch = true
                                 return
                             }
@@ -484,7 +451,7 @@ struct ConnectionForm: View {
                     }
                 }.disabled(checking).accessibilityIdentifier("connect-save")
             }
-            .navigationTitle("Connect")
+            .navigationTitle("Connect to Mac")
             .toolbar { Button("Close") { dismiss() } }
             .confirmationDialog("Disconnect", isPresented: $confirmDisconnect, titleVisibility: .visible) {
                 Button("Disconnect", role: .destructive) {
@@ -493,7 +460,7 @@ struct ConnectionForm: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("This iPhone will return to its standalone library. Your synced records and queue stay on this device. Reconnect or merge them later.")
+                Text("Return to the standalone library. Your notes and sync queue stay on this device. You can reconnect or merge libraries later.")
             }
         }
     }
@@ -507,7 +474,7 @@ struct MergeView: View {
     let merged: () -> Void
     var body: some View {
         List {
-            Text("Choose records to copy into the current library. The originals and IDs stay intact. Duplicate IDs are skipped.")
+            Text("Copy selected originals and saved source text to this library. Matching notes can recover missing text. Conflicts stop the merge. Originals may sync if paired. Added text stays local.")
                 .font(.footnote).foregroundStyle(.secondary)
             ForEach(sources) { named in
                 NavigationLink(named.name) {
@@ -547,15 +514,18 @@ struct MergeSourceView: View {
         }
         .navigationTitle(label)
         .toolbar {
-            Button(selected.isEmpty ? "Merge selection" : "Merge selected (\(selected.count))") {
+            Button(selected.isEmpty ? "Merge selected" : "Merge (\(selected.count))") {
                 do {
                     let done = try target.merge(Array(selected), from: source)
-                    message = "Merged \(done.count) records. Existing records with the same IDs stayed intact."
-                    selected.subtract(done)
+                    message = "Added \(done.count) new notes. Checked matching notes for missing text."
+                    selected.removeAll()
                     merged()
-                } catch { message = error.localizedDescription }
+                } catch { merged(); message = error.localizedDescription }
             }.disabled(selected.isEmpty).accessibilityIdentifier("merge-apply")
         }
-        .task { rows = (try? source.records().map { LibraryRow(record: $0, store: source) }) ?? [] }
+        .task {
+            do { rows = try source.records().map { LibraryRow(record: $0, store: source) } }
+            catch { message = error.localizedDescription }
+        }
     }
 }

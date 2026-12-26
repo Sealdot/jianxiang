@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""Check two locally built standalone development apps before an in-place upgrade."""
+
+import argparse
+import datetime as dt
+from pathlib import Path
+import plistlib
+import subprocess
+import tempfile
+import zipfile
+
+
+def require(condition, reason):
+    if not condition:
+        raise SystemExit("Upgrade check failed. " + reason)
+
+
+def app_at(path, work):
+    if path.is_dir() and path.suffix == ".app":
+        return path
+    require(path.is_file() and path.suffix == ".ipa", "Supply .app folders or .ipa files.")
+    with zipfile.ZipFile(path) as archive:
+        require(all(not Path(name).is_absolute() and ".." not in Path(name).parts
+                    for name in archive.namelist()), "Invalid archive path.")
+    subprocess.run(["ditto", "-x", "-k", path, work], check=True)
+    apps = list((work / "Payload").glob("*.app"))
+    require(len(apps) == 1, "Expected a single application.")
+    return apps[0]
+
+
+def inspect(app):
+    info = plistlib.loads((app / "Info.plist").read_bytes())
+    ent = plistlib.loads(subprocess.check_output(
+        ["codesign", "-d", "--entitlements", ":-", app], stderr=subprocess.DEVNULL))
+    profile = plistlib.loads(subprocess.check_output(
+        ["security", "cms", "-D", "-i", app / "embedded.mobileprovision"]))
+    require(not info.get("JXAppGroup") and not ent.get("com.apple.security.application-groups")
+            and not list(app.rglob("*.appex")), "Use the same standalone storage mode.")
+    require(ent.get("application-identifier") and ent.get("com.apple.developer.team-identifier"),
+            "Missing signing identity.")
+    return info, ent, profile
+
+
+def verify(old, new):
+    subprocess.run(["codesign", "--verify", "--strict", "--deep", new], check=True)
+    original, prior, old_profile = inspect(old)
+    info, ent, profile = inspect(new)
+    require(original["CFBundleIdentifier"] == info["CFBundleIdentifier"], "Bundle ID changed.")
+    require(info["CFBundleExecutable"] == original["CFBundleExecutable"], "Executable changed.")
+    for key in ["application-identifier", "com.apple.developer.team-identifier", "keychain-access-groups"]:
+        require(prior.get(key) == ent.get(key), "Signing team or Keychain access changed.")
+    require(ent["application-identifier"] == profile["Entitlements"]["application-identifier"]
+            and ent["com.apple.developer.team-identifier"] in profile["TeamIdentifier"],
+            "Profile and signed app differ.")
+    devices = set(old_profile.get("ProvisionedDevices", []))
+    require(devices and devices.issubset(profile.get("ProvisionedDevices", [])),
+            "Some previous development devices are missing.")
+    expiry = profile["ExpirationDate"].replace(tzinfo=dt.timezone.utc)
+    require(expiry > dt.datetime.now(dt.timezone.utc), "Renew the development profile.")
+    require(int(info["CFBundleVersion"]) >= int(original["CFBundleVersion"]), "Build number decreased.")
+    print("Standalone upgrade identity, device coverage and signature verified.")
+    print("Version", info["CFBundleShortVersionString"], "build", info["CFBundleVersion"])
+    print("Profile expires", expiry.astimezone().isoformat())
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("previous", type=Path)
+    parser.add_argument("candidate", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as temp:
+        verify(app_at(args.previous.resolve(), Path(temp) / "old"),
+               app_at(args.candidate.resolve(), Path(temp) / "new"))

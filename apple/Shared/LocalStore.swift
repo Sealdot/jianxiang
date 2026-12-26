@@ -60,7 +60,152 @@ struct LocalFailure: LocalizedError {
     var errorDescription: String? { message }
 }
 
+enum SourceProblem: String, Codable { case verification, unavailable, noText }
+
+// The original and its sync manifest are immutable. Store a separate, device-only
+// reading for each part, so one unavailable source never erases a good extraction.
+struct SourcePage: Codable, Equatable {
+    var title: String
+    var body: String
+    var kind: String
+    var clipped = false
+    static let limit = 48000
+    init(_ title: String, _ body: String, _ kind: String, clipped: Bool = false) {
+        self.title = String(title.trimmingCharacters(in:.whitespacesAndNewlines).prefix(200))
+        self.body = String(body.trimmingCharacters(in:.whitespacesAndNewlines).prefix(Self.limit))
+        self.kind = kind
+        self.clipped = clipped || body.count > Self.limit
+    }
+}
+struct SourceCopy: Codable, Equatable {
+    var pages = [String: SourcePage]()
+    var errors = [String: String]()
+    var supplement = ""
+    var manual:Set<String>?
+    var confirmed:Set<String>?
+    var problems:[String:SourceProblem]?
+    var completedParts:Set<String>?
+    var connectionFailure:Bool?
+    var order = [String]()
+    // Legacy additions without a part ID stay note-wide on multi-source notes.
+    var additions: [String: String]?
+    var loadIssue: String?
+    private static let archiveName = ".reading-v2.json"
+    private static let fileLock = NSRecursiveLock()
+    private static let damaged = "Saved source text could not be read. The file was kept. Check device access or restore a backup before editing."
+    private static let conflict = "The two libraries have different saved text for this source. Both originals are unchanged. Review both copies before merging."
+
+    private static func data(at url: URL) throws -> Data? {
+        do {
+            let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { throw LocalFailure(damaged) }
+            return try Data(contentsOf: url)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            return nil
+        }
+    }
+
+    private static func write(_ bytes: Data, in directory: URL) throws {
+        let file = directory.appendingPathComponent(archiveName)
+        #if os(iOS)
+        try bytes.write(to: file, options: [.atomic, .completeFileProtection])
+        #else
+        try bytes.write(to: file, options: .atomic)
+        #endif
+    }
+
+    // A missing file means no reading. A locked, malformed or truncated file
+    // must never look like an empty reading that a refresh may overwrite.
+    private static func load(_ id: String, in store: LocalStore, migrate: Bool = false) throws -> Self? {
+        guard UUID(uuidString: id) != nil else { throw LocalFailure(damaged) }
+        let dir = store.root.appendingPathComponent(id, isDirectory: true)
+        let saved = try data(at: dir.appendingPathComponent(archiveName))
+        let legacy = store.root.appendingPathComponent(".sources-v1").appendingPathComponent(id + ".json")
+        guard let bytes = try saved ?? data(at: legacy) else { return nil }
+        let value = try JSONDecoder().decode(Self.self, from: bytes)
+        guard value.loadIssue == nil else { throw LocalFailure(damaged) }
+        if saved == nil && migrate {
+            // Preserve every byte of v1, including unknown fields. Leave its
+            // file intact for recovery. If space is low, reading v1 still works.
+            try? write(bytes, in: dir)
+        }
+        return value
+    }
+
+    static func read(_ id: String, in store: LocalStore) -> Self {
+        fileLock.lock()
+        defer { fileLock.unlock() }
+        do { return try load(id, in: store, migrate: true) ?? Self() }
+        catch {
+            var blocked = Self()
+            blocked.loadIssue = damaged
+            return blocked
+        }
+    }
+
+    func save(_ record: LocalRecord, in store: LocalStore, replacing expected: Self? = nil) throws {
+        Self.fileLock.lock()
+        defer { Self.fileLock.unlock() }
+        guard loadIssue == nil, try JSONDecoder().decode(LocalRecord.self, from: Data(contentsOf: store.file(record, "record.json"))) == record else {
+            throw LocalFailure("The original changed or is unavailable. Reopen Library.")
+        }
+        let prior = try Self.load(record.id, in: store) ?? Self()
+        guard prior == (expected ?? Self()) else {
+            throw LocalFailure("Saved source text changed. Reopen the note before editing.")
+        }
+        try Self.write(JSONEncoder().encode(self), in: store.root.appendingPathComponent(record.id))
+    }
+
+    // Stage the reading with a new record, or repair an identical record copied
+    // by older builds. Never copy the sync queue, credentials or AI state.
+    static func merge(_ id: String, from source: LocalStore, to target: LocalStore, stage: URL?) throws {
+        fileLock.lock()
+        defer { fileLock.unlock() }
+        guard let incoming = try load(id, in: source) else { return }
+        let existing = try load(id, in: target)
+        var result = existing ?? incoming
+        if let local = existing, local != incoming {
+            guard local.supplement.isEmpty || incoming.supplement.isEmpty || local.supplement == incoming.supplement else {
+                throw LocalFailure(conflict)
+            }
+            if result.supplement.isEmpty { result.supplement = incoming.supplement }
+            for (key, value) in incoming.additions ?? [:] {
+                guard local.additions?[key] == nil || local.additions?[key] == value else { throw LocalFailure(conflict) }
+                if result.additions == nil { result.additions = [:] }
+                result.additions?[key] = value
+            }
+            for (key, page) in incoming.pages {
+                guard local.pages[key] == nil || local.pages[key] == page else { throw LocalFailure(conflict) }
+                result.pages[key] = page
+            }
+            for key in incoming.order where !result.order.contains(key) { result.order.append(key) }
+            result.confirmed = (local.confirmed ?? []).union(incoming.confirmed ?? [])
+            result.completedParts = (local.completedParts ?? []).union(incoming.completedParts ?? [])
+            for (key, error) in incoming.errors where local.errors[key] == nil && local.pages[key] == nil {
+                result.errors[key] = error
+                if let issue = incoming.problems?[key] {
+                    if result.problems == nil { result.problems = [:] }
+                    result.problems?[key] = issue
+                }
+                if incoming.manual?.contains(key) == true { result.manual = (result.manual ?? []).union([key]) }
+            }
+            for key in result.order where result.additions?[key] != nil || result.confirmed?.contains(key) == true ||
+                (local.pages[key] == nil && incoming.pages[key] != nil && incoming.errors[key] == nil) {
+                result.errors[key] = nil
+                result.problems?[key] = nil
+                result.manual?.remove(key)
+            }
+        }
+        if stage == nil && existing == result { return }
+        let directory = stage ?? target.root.appendingPathComponent(id)
+        try write(JSONEncoder().encode(result), in: directory)
+    }
+}
+
 struct LocalRecord: Codable, Identifiable, Sendable, Equatable {
+    static let quickSource = "iPhone Quick Capture"
+    var isQuickCapture: Bool { source == Self.quickSource || source == "iPhone 速记" }
+
     let id: String
     let kind: String
     let capturedAt: String
@@ -154,6 +299,8 @@ struct SystemPairingSecrets: PairingSecrets {
             attributes[kSecAttrSynchronizable] = false
             #if os(macOS)
             attributes[kSecUseDataProtectionKeychain] = true
+            #elseif JX_PRIVATE_PHONE
+            // The standalone iPhone build keeps the original default device keychain.
             #else
             // Both iOS targets are signed members of this App Group, itself an authorized
             // keychain access group. Never silently write into either target's private group.
@@ -337,6 +484,19 @@ struct PairingConfiguration {
         }
     }
 
+    // Saving on behalf of Shortcuts must never fall back to an unrelated library
+    // if a published pairing pointer is inaccessible. No secret is needed to save.
+    func withCaptureIdentity<T>(_ body: (LibraryIdentity?) throws -> T) throws -> T {
+        try locked {
+            if let pointer = try reference() { return try body(pointer.identity) }
+            if let legacy = preferences.object(forKey: "libraryIdentity") {
+                guard let encoded = legacy as? Data else { throw LocalFailure("Cannot read the current library identity.") }
+                return try body(JSONDecoder().decode(LibraryIdentity.self, from: encoded))
+            }
+            return try body(nil)
+        }
+    }
+
     func current() -> Connection {
         do {
             return try locked {
@@ -491,13 +651,19 @@ struct Connection: Codable, Sendable {
     }
     private static var preferences: UserDefaults? {
         #if os(iOS)
+        #if JX_PRIVATE_PHONE
+        return .standard
+        #else
         return group.isEmpty ? nil : UserDefaults(suiteName: group)
+        #endif
         #else
         return MacRuntimeProfile.preferences
         #endif
     }
-    private static func configuration() throws -> PairingConfiguration {
-        #if os(iOS)
+    fileprivate static func configuration() throws -> PairingConfiguration {
+        #if JX_PRIVATE_PHONE && os(iOS)
+        let container = try LocalStore.phoneContainer()
+        #elseif os(iOS)
         guard !group.isEmpty, let container = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else {
             throw LocalFailure("Cannot access the App Group shared by the app and its share extension.")
         }
@@ -602,8 +768,20 @@ struct LocalStore: Sendable {
     let root: URL
     private var fm: FileManager { .default }
 
+    #if JX_PRIVATE_PHONE && os(iOS)
+    // Same location as the signed 3.2.0 standalone build. Never infer the
+    // storage mode from a temporarily unavailable group container.
+    fileprivate static func phoneContainer() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                    appropriateFor: nil, create: true)
+            .appendingPathComponent("Jianxiang", isDirectory: true)
+    }
+    #endif
+
     private static func container() throws -> URL {
-        #if os(iOS)
+        #if JX_PRIVATE_PHONE && os(iOS)
+        return try phoneContainer()
+        #elseif os(iOS)
         guard !Connection.group.isEmpty, let container = FileManager.default
             .containerURL(forSecurityApplicationGroupIdentifier: Connection.group) else {
             throw LocalFailure("Cannot access shared files. Check App Group signing for the app and its share extension.")
@@ -631,6 +809,24 @@ struct LocalStore: Sendable {
             throw LocalFailure("The library name contains invalid characters.")
         }
         return profile + "-" + target.libraryId + "-" + target.serverInstanceId
+    }
+
+    static func withCaptureStore<T>(_ body: (LocalStore) throws -> T) throws -> T {
+        let directory = try container()
+        let configuration: PairingConfiguration
+        #if DEBUG && os(macOS)
+        if ProcessInfo.processInfo.environment["JX_ACCEPT_CONTAINER"] != nil {
+            // Exercise pointer selection and locking in a private test domain.
+            configuration = PairingConfiguration(directory: directory.appendingPathComponent("Pairing"),
+                preferences: .standard, secrets: SystemPairingSecrets(accessGroup: nil), fallbackAddress: "")
+        } else { configuration = try Connection.configuration() }
+        #else
+        configuration = try Connection.configuration()
+        #endif
+        return try configuration.withCaptureIdentity { identity in
+            if let identity { return try body(boundStore(for: identity, in: directory)) }
+            return try body(standalone(in: directory))
+        }
     }
 
     static func open() throws -> LocalStore {
@@ -780,7 +976,8 @@ struct LocalStore: Sendable {
     // any point leaves either nothing visible or a complete, readable record. After
     // the rename the record, the persisted commit and every original are read back
     // from the final path; a failed readback never reports success.
-    func item(_ drafts: [ItemPartDraft], source: String, id: String = UUID().uuidString.lowercased()) throws -> LocalRecord {
+    func item(_ drafts: [ItemPartDraft], source: String, id: String = UUID().uuidString.lowercased(),
+              allowUndo: Bool = false) throws -> LocalRecord {
         guard !drafts.isEmpty, drafts.count <= 40 else { throw LocalFailure("Choose what to save together.") }
         guard UUID(uuidString: id) != nil, !source.isEmpty, source.count <= 100,
               Set(drafts.map { $0.part.id }).count == drafts.count,
@@ -866,11 +1063,16 @@ struct LocalStore: Sendable {
             let handle = try FileHandle(forWritingTo: name)
             do { try handle.synchronize(); try handle.close() } catch { try? handle.close(); throw error }
         }
+        // Publish the hold atomically with the record so even an already-running
+        // sync cannot upload a record while Undo is being offered.
+        if allowUndo {
+            try JSONEncoder().encode(Date().addingTimeInterval(6)).write(to: stage.appendingPathComponent(".undo-until"))
+        }
         do { try fm.moveItem(at: stage, to: destination) }
         catch {
             // A simultaneous extension/app retry can win publication. Validate its actual contents.
             guard fm.fileExists(atPath: destination.appendingPathComponent("record.json").path) else { throw error }
-            return try item(drafts, source: source, id: id)
+            return try item(drafts, source: source, id: id, allowUndo: allowUndo)
         }
         try verifyItem(record, commit: commit)
         return record
@@ -920,8 +1122,9 @@ struct LocalStore: Sendable {
             let target = root.appendingPathComponent(id, isDirectory: true)
             if fm.fileExists(atPath: target.appendingPathComponent("record.json").path) {
                 guard try mergedIdentically(origin, target) else {
-                    throw LocalFailure("A different record uses this ID. The file was left intact.")
+                    throw LocalFailure("A different record already uses this ID. Both originals were kept.")
                 }
+                try SourceCopy.merge(id, from: source, to: self, stage: nil)
                 continue
             }
             let stage = root.appendingPathComponent(".staging-" + id + "-" + UUID().uuidString, isDirectory: true)
@@ -947,7 +1150,8 @@ struct LocalStore: Sendable {
                 let handle = try FileHandle(forWritingTo: name)
                 do { try handle.synchronize(); try handle.close() } catch { try? handle.close(); throw error }
             }
-            guard try mergedIdentically(origin, stage) else { throw LocalFailure("Could not verify the selected copy.") }
+            guard try mergedIdentically(origin, stage) else { throw LocalFailure("The copied original could not be verified.") }
+            try SourceCopy.merge(id, from: source, to: self, stage: stage)
             try fm.moveItem(at: stage, to: target)
             merged.append(id)
         }
@@ -1044,7 +1248,7 @@ struct LocalStore: Sendable {
         let tmp=root.appendingPathComponent(".text-"+UUID().uuidString)
         defer { try? fm.removeItem(at:tmp) }
         try Data(text.utf8).write(to:tmp)
-        return try save(kind:"text",source:source,text:text,original:tmp,mime:"text/plain",filename:"Shared text.txt")
+        return try save(kind:"text",source:source,text:text,original:tmp,mime:"text/plain",filename:"Shared Text.txt")
     }
 
     func saveClue(_ record:LocalRecord,text:String) throws {
@@ -1107,6 +1311,17 @@ struct LocalStore: Sendable {
 
     func acknowledge(_ record: LocalRecord, _ part: String) throws {
         try Data().write(to: file(record, part + ".ack"), options: .atomic)
+    }
+
+    func undoDeadline(_ record: LocalRecord) -> Date? {
+        guard record.isQuickCapture,
+              let data = try? Data(contentsOf: file(record, ".undo-until")) else { return nil }
+        return try? JSONDecoder().decode(Date.self, from: data)
+    }
+
+    func readyToSync(_ record: LocalRecord) -> Bool {
+        if let until = undoDeadline(record), until > Date() { return false }
+        return pending(record)
     }
 
     func pending(_ record: LocalRecord) -> Bool {

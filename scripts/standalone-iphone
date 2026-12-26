@@ -1,0 +1,20 @@
+#!/usr/bin/env python3
+"""Generate a standalone iPhone target in a fresh build directory (no App Group)."""
+from pathlib import Path
+import argparse, shutil, subprocess
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("destination", type=Path)
+args = parser.parse_args()
+src = Path(__file__).resolve().parents[1] / 'apple'
+dst = args.destination.resolve()
+dst.mkdir(parents=True, exist_ok=False)
+for folder in ['iOS', 'Shared']:
+    shutil.copytree(src / folder, dst / folder)
+spec = (src / 'project.yml').read_text().split('  JianxiangShare:')[0]
+spec = '\n'.join(line for line in spec.splitlines() if not line.lstrip().startswith(
+    ('JX_APP_GROUP:', 'JXAppGroup:', 'CODE_SIGN_ENTITLEMENTS:', 'dependencies:')))
+key = '        PRODUCT_BUNDLE_IDENTIFIER: $(JX_BUNDLE_PREFIX).ios'
+assert spec.count(key) == 1
+spec = spec.replace(key, key+'\n        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) JX_PRIVATE_PHONE"')
+(dst/'project.yml').write_text(spec+'\nschemes:\n  Jianxiang: {build: {targets: {Jianxiang: all}}}\n')
+subprocess.run(['xcodegen','generate'],cwd=dst,check=True)
