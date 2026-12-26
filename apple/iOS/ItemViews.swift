@@ -195,20 +195,7 @@ struct ItemDetailView: View {
         let source = store.file(record, "parts/" + part.id)
         Task {
             do {
-                let pair = try await Task.detached(priority: .userInitiated) { () throws -> (URL, URL) in
-                    guard let digest = part.digest, try store.checksum(source) == digest else { throw LocalFailure("The local file failed verification.") }
-                    let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
-                    do {
-                        let name = ((part.filename ?? "Original") as NSString).lastPathComponent
-                        let copy = folder.appendingPathComponent(["",".",".."].contains(name) ? "Original" : name)
-                        try FileManager.default.copyItem(at: source, to: copy)
-                        return (folder, copy)
-                    } catch {
-                        try? FileManager.default.removeItem(at: folder)
-                        throw error
-                    }
-                }.value
+                let pair = try await OriginalPreview.prepare(store:store, source:source, part:part)
                 if let old = previewDirectory { try? FileManager.default.removeItem(at: old) }
                 previewDirectory = pair.0
                 previewFile = pair.1
@@ -292,5 +279,28 @@ struct ItemDetailView: View {
             if ocr == nil { ocr = .failed }
         }
         if title.isEmpty { title = ocr?.candidate ?? "" }
+    }
+}
+
+
+// Quick Look requires an extension. Check the manifest before exposing a
+// temporary copy. Legacy one-file records do not have a part manifest.
+enum OriginalPreview {
+    static func prepare(store: LocalStore, source: URL, part: ItemPart?,
+                        fallbackName: String = "Original") async throws -> (URL,URL) {
+        try await Task.detached(priority: .userInitiated) { () throws -> (URL, URL) in
+            if let part, try store.checksum(source) != part.digest { throw LocalFailure("The local file failed verification.") }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            do {
+                let name = ((part?.filename ?? fallbackName) as NSString).lastPathComponent
+                let copy = folder.appendingPathComponent(["",".",".."].contains(name) ? "Original" : name)
+                try FileManager.default.copyItem(at: source, to: copy)
+                return (folder, copy)
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                throw error
+            }
+        }.value
     }
 }

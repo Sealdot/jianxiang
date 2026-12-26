@@ -47,7 +47,7 @@ For optional image text recognition, run `./scripts/build-ocr` on a Mac with Xco
 
 ## Windows
 
-The [Windows 4.2.2 guide](../windows/README.md) covers compiling, local capture, backups and recovery. The app uses a Windows-only library.
+The [Windows 4.3 guide](../windows/README.md) covers compiling, local capture, backups and recovery. The app uses a Windows-only library.
 
 ## Native builds
 

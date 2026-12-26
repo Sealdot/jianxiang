@@ -1,12 +1,5 @@
 import Foundation
 
-// Retain the matching field and original part when searching the offline library.
-struct LocalSearchField {
-    let label: String
-    let value: String
-    let partID: String?
-}
-
 struct LibraryRow: Identifiable {
     let record: LocalRecord
     let parts: [ItemPart]
@@ -20,6 +13,7 @@ struct LibraryRow: Identifiable {
     let media: Set<String>
     let captured: Date?
     let collections: [String]
+    let note: NoteInput
     let searchFields: [LocalSearchField]
     var id: String { record.id }
 
@@ -91,18 +85,33 @@ struct LibraryRow: Identifiable {
         func index(_ label: String, _ value: String?, part: String? = nil) {
             if let value, !value.isEmpty { fields.append(.init(label: label, value: value, partID: part)) }
         }
-        for part in manifest {
+        // Keep the 4.2 analysis text byte-for-byte identical. Additional OCR
+        // sidecars can be searched locally without extending that payload.
+        for part in manifest where part.kind == "text" {
             index("Original text", part.text, part: part.id)
-            index("Link", part.url, part: part.id)
-            index("File name", part.filename, part: part.id)
-            index("Recognized text", Self.sidecarText(store, record, part.id, "ocr-"), part: part.id)
-            index("Suggested title", Self.sidecarText(store, record, part.id, "candidate-"), part: part.id)
         }
-        index("Original text", record.text)
-        index("Link", record.url)
-        index("File name", record.filename)
-        index("Recognized text", store.recognized(record)?.text)
-        index("Extracted", copy.text)
+        let original = fields.map(\.value).joined(separator:"\n")
+        if original.isEmpty { index("Original text", record.text) }
+        index("Added text", copy.supplement, part:sources.count == 1 ? sources.first?.id : nil)
+        for id in copy.addedIDs { index("Added text", copy.additions?[id], part:id) }
+        for id in copy.order {
+            guard let page = copy.pages[id] else { continue }
+            index(copy.confirmed?.contains(id) == true ? "Confirmed import" : page.kind, page.savedText, part:id)
+        }
+        for part in manifest {
+            index("Recognized text", Self.sidecarText(store, record, part.id, "ocr-"), part: part.id)
+        }
+        let legacyID = record.kind == "item" ? nil : "legacy"
+        index("Recognized text", store.recognized(record)?.text, part:legacyID)
+        let content = [original.isEmpty ? (record.text ?? "") : original, copy.text].filter { !$0.isEmpty }.joined(separator:"\n\n")
+        note = NoteInput(id:record.id, date:captured, title:title, text:content, fields:fields)
+        for part in manifest {
+            index("Link", part.url, part:part.id)
+            index("File name", part.filename, part:part.id)
+            index("Suggested title", Self.sidecarText(store, record, part.id, "candidate-"), part:part.id)
+        }
+        index("Link", record.url, part:legacyID)
+        index("File name", record.filename, part:legacyID)
         index("Title", title)
         index("Category", category.label)
         index("Book title", store.confirmedTitle(record))
@@ -114,26 +123,48 @@ struct LibraryRow: Identifiable {
     }
 
     func match(_ query: String) -> LocalSearchField? {
-        guard !query.isEmpty else { return nil }
-        for field in searchFields {
-            guard let range = field.value.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) else { continue }
-            let prefix = field.value[..<range.lowerBound].suffix(18)
-            let rest = field.value[range.lowerBound...].prefix(max(60, query.count))
-            return .init(label: field.label, value: String(prefix) + String(rest), partID: field.partID)
+        RecallQuery(query).hit(in: searchFields)
+    }
+
+    func originLabel(_ field: LocalSearchField) -> String {
+        guard let id = field.partID else { return field.label }
+        if let index = sources.firstIndex(where: { $0.id == id }) {
+            let file = sources[index]
+            let name = file.kind == "Link" ? file.url.host : parts.first { $0.id == id }?.filename ?? record.filename
+            let place = sources.count > 1 ? "\(file.kind) \(index+1)" : file.kind
+            return [place,field.label,name].compactMap { $0 }.joined(separator:" · ")
         }
-        return nil
+        if let part = parts.firstIndex(where: { $0.id == id }) { return "\(field.label) · Part \(part+1)" }
+        return field.label + " · Saved copy"
+    }
+
+    func otherMatches(for hit: LocalSearchField) -> [LocalSearchField] {
+        guard let term=hit.matched else { return [] }
+        var ids=Set([hit.partID])
+        return note.passages.compactMap { field in
+            guard !ids.contains(field.partID), let range=RecallQuery.locate(term,in:field.value) else { return nil }
+            ids.insert(field.partID)
+            return field.snippet(range,limit:108)
+        }
+    }
+
+    // A historical quotation is a snapshot. Never silently retarget it to a
+    // different attachment containing the same words.
+    func locate(_ evidence: Evidence) -> LocalSearchField? {
+        guard evidence.id == id, !evidence.passage.isEmpty else { return nil }
+        let matches = note.passages.filter { field in
+            if let label = evidence.field, (field.label != label || field.partID != evidence.partID) { return false }
+            return field.value.contains(evidence.passage)
+        }
+        guard matches.count == 1 else { return nil }
+        return matches.first
     }
 }
-
 
 extension LibraryRow {
     var originalText:String {
         let text = parts.filter { $0.kind == "text" }.compactMap(\.text).joined(separator:"\n")
         return text.isEmpty ? (record.text ?? "") : text
-    }
-    var note:NoteInput {
-        let text = [originalText,copy.text].filter { !$0.isEmpty }.joined(separator:"\n\n")
-        return NoteInput(id:id,date:captured,title:title,text:text)
     }
     func addition(for file: SourceFile) -> String? {
         if let text = copy.additions?[file.id] { return text }
@@ -157,12 +188,15 @@ extension LibraryRow {
     }
     var coverage: String? {
         var hints = [String]()
-        if textOnly { hints.append("Based on your note only") }
+        if copy.loadIssue != nil { hints.append("Saved source text unavailable") }
+        else if textOnly { hints.append("Based on your note only") }
+        else if unread && partial == nil { hints.append("Unread sources") }
+        if !copy.errors.isEmpty { hints.append("Check failed sources") }
         if sources.count > 1 && !copy.supplement.isEmpty { hints.append("Earlier text is attached to the whole note") }
         else if copy.ordered.isEmpty && !copy.addedText.isEmpty { hints.append("Based on added text") }
         if let partial { hints.append(partial) }
         if copy.ordered.contains(where:{ $0.clipped }) { hints.append("Partial extraction") }
-        if note.text.count > 12000 { hints.append("Based on the first 12,000 of \(note.text.count.formatted()) characters") }
+        if note.text.utf8.count > 12000 && note.text.prefix(12001).count > 12000 { hints.append("AI analysis covers only the first 12,000 characters") }
         return hints.isEmpty ? nil : hints.joined(separator:" · ")
     }
     var sourceLabel: String {

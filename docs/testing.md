@@ -17,6 +17,8 @@ bash tests/native41/run.sh
 bash tests/native42/run.sh
 bash tests/native42/run.sh --link-flow
 bash tests/native42/run.sh --migration
+bash tests/native43/run.sh
+.venv/bin/python tests/native43/roundtrip.py
 ```
 
 The browser checks use Playwright Core and an installed Chrome. Set `CHROME_PATH` for the paired walkthrough and `JX_CHROME` for the offline walkthrough if the browser is outside the standard macOS Applications directory. The Swift probes require macOS and Xcode. The capture probe runs without presenting a window.
@@ -29,9 +31,11 @@ The browser checks use Playwright Core and an installed Chrome. Set `CHROME_PATH
 | Mac capture | Check panel placement, initial focus, transient focus loss, user-initiated focus changes, disabled empty saves, draft handoff to the timeline, attachment controls, Return, keypad Enter, modifiers, composition routing, Escape, separate IDs, rollback, missing originals and conflict recovery. |
 | Native timeline | Check 47 assertions on classification, matching, local decisions, persistence, scope and conflict handling with synthetic stores. |
 
+The 4.3 recall suite covers a marker after 12,000 characters, source-specific excerpts, ambiguous and stale history, OCR line breaks, manual additions, privacy boundaries and draft suggestions. The round trip starts a disposable loopback service, stops it for Mac quick capture, restarts it and checks the ID and text in a headless browser. A second local library then exercises the same search and fetch functions as the iPhone remote view. This command runs on a Mac and needs the built web client. Run a separate simulator or phone check for the iPhone UI.
+
 The iPhone suites use isolated stores and fake provider responses. The migration suite covers mixed OCR and links, corrections for individual articles, legacy recovery, interrupted transfers, damaged files and conflicting text. The [OCR fixture](../tests/fixtures/README.md) is a public book page. The optional archived article corpus is separate. Live site checks are outside the default suite.
 
-For a signed build, run the [standalone identity check](iphone.md#upgrade-without-changing-libraries). On Windows, run the [three-process persistence suite](../windows/README.md#verification).
+For a signed build, run the [standalone identity check](iphone.md#upgrade-without-changing-libraries). On Windows, run the [four-process persistence and recall suite](../windows/README.md#verification).
 
 The rule matrix is a set of specified cases. It cannot predict classification accuracy on a real collection.
 

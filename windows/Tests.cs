@@ -195,6 +195,51 @@ namespace Jianxiang
             }
         }
 
+        static void Recall()
+        {
+            var destination = FileIn("recall");
+            string text = new string('a', 12500) + "\r\n🌊 Amber Beacon marks the entrance. 琥珀航标往东走。";
+            string name = FileIn("map-潮汐.txt");
+            File.WriteAllText(name, "Attachment bytes stay out of search");
+            string saved = FileIn("recall.jxw");
+            using (var b = new Notebook(destination))
+            {
+                var old = b.Save(text, "https://example.org/estuary", name);
+                var updated = b.Append(old, "First observation");
+                b.Append(updated, "Watch the sunrise from the lighthouse.");
+                var found = b.Results("琥珀航标如何使用？").Single();
+                Expect(found.Label == "Original" && found.Quote.Contains("琥珀航标"), "Chinese question at end");
+                Expect(b.Results("What did I write about the Amber Beacon?").Single().Term == "Amber Beacon", "English question");
+                Expect(b.Results("Show me “Amber Beacon”").Single().Quote.Contains("entrance"), "verbatim excerpt");
+                Expect(b.Results("lighthouse").Single().Label == "Follow-up 2", "which follow-up");
+                Expect(b.Results("潮汐").Single().Label == "File name", "attachment name");
+                Expect(!b.Search("Attachment bytes stay out").Any(), "no binary search");
+                Expect(b.Results("estuary").Single().Label == "Link", "URL");
+                Expect(!b.Search("observationWatch").Any(), "no cross-part quote");
+                var later = b.Save("Photograph the Amber Beacon at dusk.", "", null);
+                var related = b.Related(later);
+                Expect(related != null && related.Term == "Amber Beacon" && related.Note.Element("text").Value == text, "related by quoted words");
+                Expect(b.Related(b.Save("Plans for tomorrow", "", null)) == null, "no forced suggestion");
+                b.Backup(saved);
+            }
+            using (var b = new Notebook(destination))
+            using (var ui = new NotebookWindow(b))
+            {
+                ui.Draft.Text = "Draft stays here";
+                ui.Query.Text = "琥珀航标如何使用？";
+                Expect(ui.Timeline.Items.Count == 1 && ui.Timeline.Items[0].ToString().Contains("往东走"), "result quotes tail");
+                Expect(ui.Detail.SelectedText == "琥珀航标" && ui.Detail.SelectionStart > 12000, "scroll to tail");
+                ui.Query.Text = "lighthouse";
+                Expect(ui.Detail.SelectedText == "lighthouse", "jump to follow-up");
+                ui.Query.Text = "潮汐";
+                Expect(ui.Detail.SelectedText == "潮汐", "jump to attachment");
+                ui.Query.Text = "estuary";
+                Expect(ui.Detail.SelectedText == "estuary", "jump to link");
+                Expect(ui.Draft.Text == "Draft stays here" && !ui.Visible, "draft and background");
+                Expect(b.Restore(saved).Notes == 0 && b.Search("琥珀航标").Single().Element("text").Value == text, "restore with exact original");
+            }
+        }
+
         [STAThread]
         static int Main(string[] args)
         {
@@ -210,6 +255,7 @@ namespace Jianxiang
                     case "seed": Seed(); break;
                     case "restart": Restart(); break;
                     case "again": Again(); break;
+                    case "recall": Recall(); break;
                     default: throw new ArgumentException();
                 }
                 Console.WriteLine("PASS {0}: {1} checks", args[0], checks);

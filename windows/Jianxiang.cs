@@ -13,8 +13,8 @@ using System.Xml.Linq;
 [assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Jianxiang.Tests")]
 [assembly: AssemblyTitle("Jianxiang")]
 [assembly: AssemblyProduct("Jianxiang for Windows")]
-[assembly: AssemblyVersion("4.2.2.0")]
-[assembly: AssemblyFileVersion("4.2.2.0")]
+[assembly: AssemblyVersion("4.3.0.0")]
+[assembly: AssemblyFileVersion("4.3.0.0")]
 
 namespace Jianxiang
 {
@@ -67,6 +67,7 @@ namespace Jianxiang
         int railWidth, width, height;
         string attached;
         XElement selected;
+        Notebook.Hit connection;
         bool loading;
         readonly Dictionary<string, string> drafts = new Dictionary<string, string>();
 
@@ -131,8 +132,17 @@ namespace Jianxiang
                 Say("Link copied.");
             });
             export = ActionButton("Save file...", false, Export);
-            related = ActionButton("Same book", false, delegate { Query.Text = BookTitle(selected); });
-            Detail = new RichTextBox { BackColor = Color.White, ForeColor = Ink, ReadOnly = true,
+            related = ActionButton("Same book", false, delegate {
+                if (connection == null) Query.Text = BookTitle(selected);
+                else
+                {
+                    var destination = connection;
+                    Query.Text = destination.Term;
+                    for (int i = 0; i < Timeline.Items.Count; i++)
+                        if (((Row)Timeline.Items[i]).Note == destination.Note) { Timeline.SelectedIndex = i; break; }
+                }
+            });
+            Detail = new RichTextBox { BackColor = Color.White, ForeColor = Ink, ReadOnly = true, HideSelection = false,
                 BorderStyle = BorderStyle.None, DetectUrls = false, Font = body, TabStop = true,
                 AccessibleName = "Original note and follow-ups", ScrollBars = RichTextBoxScrollBars.Vertical };
             Controls.Add(Detail);
@@ -251,7 +261,7 @@ namespace Jianxiang
                 g.DrawLine(pen, Px(36), Px(44), Px(44), Px(44));
             }
             TextRenderer.DrawText(g, "Jianxiang", title, new Point(Px(63), Px(17)), Ink);
-            TextRenderer.DrawText(g, "Local notebook   /   4.2.2", small, new Point(Px(66), Px(52)), Muted);
+            TextRenderer.DrawText(g, "Local notebook   /   4.3.0", small, new Point(Px(66), Px(52)), Muted);
             PaperBox(g, 20, 88, railWidth - 40, 41);
             int l = railWidth + 28, span = width - l - 28;
             TextRenderer.DrawText(g, "Quick capture", heading, new Point(Px(l - 3), Px(22)), Ink);
@@ -277,6 +287,7 @@ namespace Jianxiang
 
         sealed class Row
         {
+            public Notebook.Hit Hit;
             public XElement Note;
             public string Title, Info;
             public override string ToString() { return Title; }
@@ -319,16 +330,17 @@ namespace Jianxiang
                 foreach (var group in book.Search("").GroupBy(n => (string)n.Attribute("id")))
                     variants[group.Key] = group.Count();
                 int index = 0;
-                foreach (var n in book.Search(Query.Text))
+                foreach (var hit in book.Results(Query.Text))
                 {
+                    var n = hit.Note;
                     if (n == focus) index = Timeline.Items.Count;
                     string kind = variants[(string)n.Attribute("id")] > 1 ? "Version" :
                         BookTitle(n) != "" ? "Reading" : n.Element("link").Value != "" ? "Link" :
                         n.Element("file") != null ? "File" : "Note";
                     int more = n.Elements("more").Count();
-                    Timeline.Items.Add(new Row { Note = n, Title = Notebook.Headline(n),
+                    Timeline.Items.Add(new Row { Note = n, Hit = hit, Title = hit.Quote ?? Notebook.Headline(n),
                         Info = Notebook.LocalTime(n).ToString("MMM d, yyyy", CultureInfo.InvariantCulture)
-                        + "   ·   " + kind + (more == 0 ? "" : "   ·   +" + more) });
+                        + "   ·   " + (hit.Label ?? kind) + (more == 0 ? "" : "   ·   +" + more) });
                 }
                 int count = Timeline.Items.Count;
                 if (count > 0) Timeline.SelectedIndex = index;
@@ -364,7 +376,9 @@ namespace Jianxiang
             Extra.Enabled = add.Enabled = ready;
             copyLink.Visible = ready && selected.Element("link").Value != "";
             export.Visible = ready && selected.Element("file") != null;
-            related.Visible = ready && BookTitle(selected) != "";
+            connection = ready && BookTitle(selected) == "" ? book.Related(selected) : null;
+            related.Visible = ready && (connection != null || BookTitle(selected) != "");
+            related.Text = connection == null ? "Same book" : "Related";
             Extra.Clear();
             Detail.Clear();
             section.Text = ready ? "Original" : "Your notebook";
@@ -378,18 +392,36 @@ namespace Jianxiang
             string pending;
             if (drafts.TryGetValue(DraftKey(selected), out pending)) Extra.Text = pending;
             LineOf(Notebook.LocalTime(selected).ToString("f"), small, Muted);
+            int start = Detail.TextLength;
+            var hit = row.Hit;
             string original = selected.Element("text").Value;
             if (original.Length > 0) LineOf(original, body, Ink);
             var link = selected.Element("link").Value;
+            if (hit.Part == selected.Element("link") && link != original) start = Detail.TextLength;
             if (link.Length > 0 && link != original) LineOf(link, normal, Pine);
+            if (hit.Part != null && hit.Part == selected.Element("file")) start = Detail.TextLength;
             if (selected.Element("file") != null)
                 LineOf("File   " + (string)selected.Element("file").Attribute("name"), strong, Pine);
             foreach (var x in selected.Elements("more").OrderBy(Notebook.LocalTime))
             {
                 LineOf("\nFollow-up   ·   " + Notebook.LocalTime(x).ToString("g"), small, Pine);
+                if (hit.Part == x) start = Detail.TextLength;
                 LineOf(x.Value, normal, Ink);
             }
-            Detail.Select(0, 0);
+            if (connection != null)
+                LineOf("\nRelated · " + connection.Term + "\n" + connection.Quote, small, Pine);
+            if (hit.Part != null)
+            {
+                section.Text = hit.Label;
+                var needle = hit.Term.Replace("\r\n", "\n").Replace('\r', '\n');
+                int at = Detail.Text.IndexOf(needle, Math.Min(start, Detail.Text.Length), StringComparison.OrdinalIgnoreCase);
+                if (at >= 0)
+                {
+                    Detail.Select(at, needle.Length);
+                    Detail.SelectionBackColor = Color.FromArgb(255, 233, 176);
+                }
+            }
+            else Detail.Select(0, 0);
             Detail.ScrollToCaret();
         }
 

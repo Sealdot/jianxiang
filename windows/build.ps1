@@ -21,7 +21,7 @@ if ($Test) {
     & $compiler @flags /target:exe "/reference:$exe" "/out:$probe" (Join-Path $PSScriptRoot 'Tests.cs')
     if ($LASTEXITCODE -ne 0) { throw 'Test build failed.' }
     $fixture = Join-Path $out ('fixture-' + [Guid]::NewGuid().ToString('N'))
-    foreach ($phase in @('seed','restart','again')) {
+    foreach ($phase in @('seed','restart','again','recall')) {
         & $probe $phase $fixture
         if ($LASTEXITCODE -ne 0) { throw "Failed during $phase." }
     }

@@ -165,8 +165,15 @@ struct RoundView: View {
                     }.accessibilityHint("Open original passage")
                 } else { Text("Original unavailable") }
             }.font(.subheadline.weight(.medium))
-            Text(verbatim:source.passage).font(.callout).foregroundStyle(JournalStyle.ink)
-                .lineLimit(5).textSelection(.enabled)
+            if let row = inbox.rows.first(where:{ $0.id == source.id }), let field = row.locate(source) {
+                Text(verbatim:row.originLabel(field)).font(.caption).foregroundStyle(JournalStyle.accent)
+                if let warning = row.coverage { Text(warning).font(.caption).foregroundStyle(.secondary) }
+                if let reading = mind.state.readings[row.id], reading.fingerprint != row.note.fingerprint {
+                    Text("Previous analysis · source text changed").font(.caption).foregroundStyle(JournalStyle.accent)
+                }
+            } else if source.field != nil { Text("Saved excerpt · check original").font(.caption) }
+            HighlightedQuote(hit:source.quote).font(.callout).foregroundStyle(JournalStyle.ink)
+                .lineLimit(6).textSelection(.enabled)
         }
     }
     @State private var review = false
@@ -309,8 +316,15 @@ private struct EvidencePicker: View {
                 }
                 Section("Choose an existing note") {
                     TextField("Search notes",text:$query)
-                    ForEach(mind.notes.filter { !$0.text.isEmpty && (query.isEmpty || $0.text.localizedCaseInsensitiveContains(query)) }) { note in
-                        Button { add(note) } label: { Text(verbatim:note.text).lineLimit(3) }
+                    let lookup = RecallQuery(query)
+                    ForEach(mind.notes) { note in
+                        let hit = lookup.hit(in:note.passages)
+                        if !note.passages.isEmpty && (lookup.phrases.isEmpty || hit != nil) {
+                            Button { add(note) } label: {
+                                if let hit { HighlightedQuote(hit:hit).lineLimit(3) }
+                                else { Text(verbatim:note.passages.first?.value ?? "").lineLimit(3) }
+                            }
+                        }
                     }
                 }
             }.navigationTitle("Add evidence").navigationBarTitleDisplayMode(.inline)
@@ -325,26 +339,33 @@ struct SourcePassage: View {
     let row: LibraryRow
     let source: Evidence
     let cited: Bool
+    @EnvironmentObject var inbox: Inbox
     var body: some View {
-        ScrollView {
+        let row = inbox.rows.first { $0.id == self.row.id } ?? self.row
+        let current = row.locate(source)
+        return ScrollView {
             VStack(alignment:.leading,spacing:16) {
                 JournalStyle.kicker(cited ? "Quoted in this answer" : "Matched passage")
-                if !row.note.text.contains(source.passage) {
-                    Label("Saved excerpt. The original has changed.",systemImage:"exclamationmark.triangle")
+                if let current {
+                    PassageCard(row:row, hit:source.quote, field:current)
+                } else {
+                    Label("Saved excerpt. The original changed or cannot be identified.",systemImage:"exclamationmark.triangle")
                         .font(.footnote)
+                    HighlightedQuote(hit:source.quote).textSelection(.enabled)
                 }
-                Text(verbatim:source.passage)
-                    .font(.system(.body,design:.serif)).lineSpacing(4).textSelection(.enabled)
-                    .frame(maxWidth:.infinity,alignment:.leading)
-                    .padding(16).background(JournalStyle.accent.opacity(0.09),in:RoundedRectangle(cornerRadius:12))
-                    .overlay(alignment:.leading) { Capsule().fill(JournalStyle.accent).frame(width:3) }
-                    .accessibilityIdentifier("source-passage")
+                if let coverage=row.coverage { Text(coverage).font(.footnote).foregroundStyle(.secondary) }
                 if let date = source.date { Text(date,style:.date).font(.caption).foregroundStyle(.secondary) }
                 NavigationLink {
-                    NoteInspector(row:row)
+                    NoteInspector(row:row,part:current?.partID)
                 } label: { Label("Open original and details",systemImage:"doc.text.magnifyingglass") }
             }.frame(maxWidth:720,alignment:.leading).padding(20)
         }.background(JournalStyle.paper)
             .navigationTitle("Original").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private extension Evidence {
+    var quote: LocalSearchField {
+        LocalSearchField(label:field ?? "Saved passage",value:passage,partID:partID,matched:matched)
     }
 }

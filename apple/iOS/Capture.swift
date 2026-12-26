@@ -321,6 +321,7 @@ struct CaptureBar: View {
                 notices
                 if !blocked {
                     Group {
+                        if verticalSize != .compact { RelatedNote(text:draft.text) }
                         if editing || draft.hasContent { toolRow }
                         if !draft.parts.isEmpty { attachments }
                         if verticalSize != .compact || !editing { linkRow }

@@ -17,8 +17,8 @@ targets:
     dependencies: [{target: JianxiangShare, embed: true}]
     settings:
       base:
-        MARKETING_VERSION: "4.2.2"
-        CURRENT_PROJECT_VERSION: 15
+        MARKETING_VERSION: "4.3.0"
+        CURRENT_PROJECT_VERSION: 16
         SWIFT_INCLUDE_PATHS: "$(inherited) $(SDKROOT)/usr/include/libxml2"
         PRODUCT_BUNDLE_IDENTIFIER: $(JX_BUNDLE_PREFIX).ios
         TARGETED_DEVICE_FAMILY: "1,2"
@@ -43,8 +43,8 @@ targets:
     sources: [Share, Shared/LocalStore.swift, Shared/BookOCR.swift, Shared/Sync.swift, Shared/NativeLibrary.swift, Shared/ReceiptView.swift, Shared/ShareImport.swift]
     settings:
       base:
-        MARKETING_VERSION: "4.2.2"
-        CURRENT_PROJECT_VERSION: 15
+        MARKETING_VERSION: "4.3.0"
+        CURRENT_PROJECT_VERSION: 16
         PRODUCT_BUNDLE_IDENTIFIER: $(JX_BUNDLE_PREFIX).ios.share
         CODE_SIGN_ENTITLEMENTS: Group.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"

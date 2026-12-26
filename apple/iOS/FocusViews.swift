@@ -25,7 +25,7 @@ struct NoteLink: View {
         let stem = row.title.trimmingCharacters(in:CharacterSet(charactersIn:"… ."))
         let showOriginal = row.sources.isEmpty && reading == nil && hit == nil && !stem.isEmpty && row.caption.hasPrefix(stem)
         NavigationLink {
-            NoteInspector(row:row,part:hit?.partID)
+            NoteInspector(row:row,part:hit?.partID,hit:hit)
         } label: {
             VStack(alignment:.leading,spacing:6) {
                 HStack {
@@ -41,12 +41,18 @@ struct NoteLink: View {
                     Label(row.origin + " · " + row.sourceLabel,systemImage:row.copy.warning != nil ? "exclamationmark.circle" : "doc.text.viewfinder")
                         .font(.caption).foregroundStyle(row.copy.warning != nil ? JournalStyle.accent : .secondary)
                 }
-                Text(verbatim:showOriginal ? String(row.caption.prefix(280)) : (reading?.thought.title ?? row.title))
+                Text(verbatim:showOriginal ? String(row.caption.prefix(280)) : (hit == nil ? (reading?.thought.title ?? row.title) : row.title))
                     .font(.system(.title3,design:.serif,weight:.medium)).foregroundStyle(JournalStyle.ink).lineLimit(2)
-                if reading != nil,let coverage=row.coverage {
+                if let reading, reading.fingerprint != row.note.fingerprint {
+                    Text("Previous analysis · source text changed").font(.caption).foregroundStyle(JournalStyle.accent)
+                }
+                if reading != nil || hit != nil, let coverage=row.coverage {
                     Text(coverage).font(.footnote).foregroundStyle(JournalStyle.accent)
                 }
-                if let hit { Text(verbatim:hit.value).font(.callout).lineLimit(2) }
+                if let hit {
+                    Text(verbatim:row.originLabel(hit)).font(.caption.weight(.medium)).foregroundStyle(JournalStyle.accent).lineLimit(2)
+                    HighlightedQuote(hit:hit).font(.callout).lineLimit(3).foregroundStyle(JournalStyle.ink)
+                }
                 else if let reading { Text(verbatim:reading.thought.takeaway).lineLimit(3).font(.callout) }
                 else if !row.copy.text.isEmpty { Text(verbatim:String(row.copy.preview.prefix(230))).lineLimit(3).font(.callout) }
                 else if !showOriginal && !row.caption.isEmpty { Text(verbatim:row.caption).font(.callout).lineLimit(2) }

@@ -208,22 +208,36 @@ struct JianxiangApp: App {
         Array(Set(inbox.rows.flatMap(\.collections))).sorted()
     }
 
-    private var filtered: [LibraryRow] {
-        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private struct LibraryResult: Identifiable {
+        let row: LibraryRow
+        let hit: LocalSearchField?
+        var id: String { row.id }
+    }
+    private var filtered: [LibraryResult] {
+        let lookup = RecallQuery(query)
         let scope = mind.libraryTopic.map { Set($0.members) }
-        return inbox.rows.filter { row in
-            if let scope, !scope.contains(row.id) { return false }
+        let since = date.since
+        let topics = lookup.phrases.isEmpty ? [] : mind.index.topics.filter {
+            let name = $0.name
+            return lookup.phrases.contains { name.localizedCaseInsensitiveContains($0) }
+        }
+        return inbox.rows.compactMap { row in
+            if let scope, !scope.contains(row.id) { return nil }
             let thought = mind.state.readings[row.id]?.thought
-            if !classification.isEmpty && classification != thought?.category { return false }
-            if starsOnly && !row.starred { return false }
-            if pendingOnly && row.category != .pending { return false }
-            if media != .all && !row.media.contains(media.rawValue) { return false }
-            if let since = date.since, (row.captured ?? .distantPast) < since { return false }
-            if collection != "all" && !row.collections.contains(collection) { return false }
-            if needle.isEmpty || row.match(needle) != nil { return true }
-            let topics = mind.index.topics.filter { $0.members.contains(row.id) }.map(\.name)
+            if !classification.isEmpty && classification != thought?.category { return nil }
+            if starsOnly && !row.starred { return nil }
+            if pendingOnly && row.category != .pending { return nil }
+            if media != .all && !row.media.contains(media.rawValue) { return nil }
+            if let since, (row.captured ?? .distantPast) < since { return nil }
+            if collection != "all" && !row.collections.contains(collection) { return nil }
+            if lookup.phrases.isEmpty { return LibraryResult(row:row, hit:nil) }
+            if let hit = lookup.hit(in:row.searchFields) { return LibraryResult(row:row, hit:hit) }
             let extra = [thought?.takeaway, thought?.title, thought?.category].compactMap { $0 }
-            return (extra + topics).contains { $0.localizedCaseInsensitiveContains(needle) }
+                .map { LocalSearchField(label:"AI analysis",value:$0,partID:nil) }
+            let names = topics.filter { $0.members.contains(row.id) }
+                .map { LocalSearchField(label:"Topic",value:$0.name,partID:nil) }
+            guard let hit = lookup.hit(in:extra + names) else { return nil }
+            return LibraryResult(row:row, hit:hit)
         }
     }
 
@@ -257,7 +271,8 @@ struct JianxiangApp: App {
     }
 
     private var library: some View {
-        let rows = filtered
+        let results = filtered
+        let rows = results.map(\.row)
         return List {
             Group {
             JournalStyle.title("Library").listRowSeparator(.hidden)
@@ -270,8 +285,6 @@ struct JianxiangApp: App {
                 KnowledgeList(query:query)
             } else {
                 SourceLauncher(rows:rows).listRowSeparator(.hidden)
-                BatchLauncher(rows:rows, filtered:rows.count != inbox.rows.count)
-                    .listRowSeparator(.hidden)
                 filters.listRowSeparator(.hidden)
                 if rows.isEmpty {
                     ContentUnavailableView("No notes here", systemImage:"magnifyingglass",
@@ -281,15 +294,15 @@ struct JianxiangApp: App {
                         starsOnly = false; pendingOnly = false; mind.topicID = nil; classification = ""
                     }
                 }
-                ForEach(rows) { row in
-                    NoteLink(row:row,hit:row.match(query.trimmingCharacters(in:.whitespacesAndNewlines)))
+                ForEach(results) { result in
+                    NoteLink(row:result.row,hit:result.hit)
                 }
             }
             }.listRowBackground(JournalStyle.paper)
         }.listStyle(.plain).scrollContentBackground(.hidden).background(JournalStyle.paper)
             .environment(\.defaultMinListRowHeight, 32)
             .scrollDismissesKeyboard(.interactively)
-            .searchable(text:$query,prompt:"Search notes, topics and insights")
+            .searchable(text:$query,prompt:"Find a quote, image or article")
     }
 
     private var libraryMenu: some View {

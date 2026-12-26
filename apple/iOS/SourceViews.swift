@@ -2,29 +2,30 @@ import SwiftUI
 import PhotosUI
 
 struct SourceLauncher:View {
+    @EnvironmentObject var inbox:Inbox
     @EnvironmentObject var mind:ThinkingSession
     let rows:[LibraryRow]
     var single=false
-    private struct Selection:Identifiable { let id=UUID();let rows:[LibraryRow];var linksOnly=false }
+    private struct Selection:Identifiable { let id=UUID();let rows:[LibraryRow] }
     @State private var selection:Selection?
     var body:some View {
         let sources=rows.filter { !$0.sources.isEmpty }
         let run=mind.state.sourceRun
         let unread=sources.filter(\.unread).count
-        let attention=Set(sources.filter { $0.copy.warning != nil }.map(\.id)).union(run?.failures.keys.map { $0 } ?? []).count
+        let attention=sources.filter { $0.copy.warning != nil || run?.failures[$0.id] != nil }.count
         if !sources.isEmpty || (!single && run != nil) {
             VStack(alignment:.leading,spacing:10) {
             Button {
-                selection=Selection(rows:sources)
+                selection=Selection(rows:rows)
             } label: {
                 HStack(spacing:12) {
                     Image(systemName:"doc.text.viewfinder").font(.title3).foregroundStyle(JournalStyle.accent)
                     VStack(alignment:.leading,spacing:3) {
                         Text(mind.readingSources ? mind.sourceProgress : single ?
                              (sources.first?.unread == true ? "Read source" : "Read again") :
-                                "Read sources").font(.headline)
+                                "Revisit notes").font(.headline)
                         if !single {
-                            Text("\(unread) need reading · \(attention) to review" + ((run?.remaining.count ?? 0)>0 ? " · paused":""))
+                            Text(mind.runningBatch ? "Analyzing saved text" : "\(unread) unread · \(attention) to review" + ((run?.remaining.count ?? 0)>0 ? " · paused":""))
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
@@ -32,18 +33,12 @@ struct SourceLauncher:View {
                     Image(systemName:"chevron.right").font(.caption)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier(single ? "read-source" : "read-sources")
-            if !single && !mind.readingSources && sources.contains(where:{ !$0.linkFiles.isEmpty }) {
-                Button {
-                    selection=Selection(rows:sources.filter { !$0.linkFiles.isEmpty },linksOnly:true)
-                } label:{
-                    Label("Refresh saved links",systemImage:"arrow.clockwise")
-                        .font(.subheadline.weight(.medium))
-                }.buttonStyle(.borderless).accessibilityIdentifier("refresh-links")
-            }
             }
             .sheet(item:$selection) { snapshot in
-                SourceSheet(rows:snapshot.rows,single:single,linksOnly:snapshot.linksOnly)
+                SourceSheet(rows:snapshot.rows,single:single)
             }
+        } else if !single {
+            BatchLauncher(rows: rows, filtered: rows.count != inbox.rows.count)
         }
     }
 }
@@ -54,16 +49,15 @@ struct SourceSheet:View {
     @Environment(\.dismiss) private var dismiss
     let rows:[LibraryRow]
     let single:Bool
-    var linksOnly=false
     private enum Scope { case all, local, links }
     @State private var scope = Scope.all
-    private var localOnly: Bool { !linksOnly && scope == .local }
-    private var linkMode: Bool { linksOnly || scope == .links }
+    private var localOnly: Bool { scope == .local }
+    private var linkMode: Bool { scope == .links }
     @State private var refreshed:[LibraryRow]?
     @State private var queue:ImportList?
     private struct ImportList:Identifiable { let id=UUID();let targets:[ArticleTarget] }
     private var allowed:[LibraryRow] {
-        let currentRows = refreshed ?? rows
+        let currentRows = (refreshed ?? rows).filter { !$0.sources.isEmpty }
         return single ? currentRows : currentRows.filter { mind.state.excludedFromBatch?.contains($0.id) != true }
     }
     private var selectable:[LibraryRow] { linkMode ? allowed.filter(\.canProcessLinks) : localOnly ? allowed.filter { !$0.localFiles.isEmpty } : allowed }
@@ -124,7 +118,7 @@ struct SourceSheet:View {
                 else { options }
             }
             .safeAreaInset(edge:.bottom) {
-                if !mind.readingSources && !(report && current != nil) && !(linkMode && selectable.isEmpty) {
+                if !mind.readingSources && !(report && current != nil) && !selectable.isEmpty {
                     Button {
                         if unfinished || (old>0 && analyze && (!linkMode || force)) { replace=true } else { start() }
                     } label:{ Text(actionLabel).frame(maxWidth:.infinity).padding(.vertical,5) }
@@ -132,13 +126,16 @@ struct SourceSheet:View {
                         .padding().background(.regularMaterial).accessibilityIdentifier("read-selection")
                 }
             }
-            .navigationTitle(single ? "Read source" : (linkMode ? "Refresh saved links" : "Read sources"))
+            .navigationTitle(single ? "Read source" : "Revisit notes")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement:.cancellationAction) { Button(mind.readingSources ? "Hide" : "Close") { dismiss() } } }
             .onAppear {
                 guard !ready else { return };ready=true
+                if !single {
+                    scope = allowed.contains { !$0.localFiles.isEmpty } ? .local : .links
+                }
                 resetSelection()
-                report = activeHere || (!single && !linkMode && (unfinished || (fresh.isEmpty && mind.state.sourceRun != nil)))
+                report = activeHere
             }
             .onChange(of:analyze) { _,enabled in if !enabled { vision=false;keep=false;force=false } }
             .sheet(item:$queue,onDismiss:reloadAfterImport) { list in ArticleQueue(targets:list.targets) }
@@ -159,7 +156,7 @@ struct SourceSheet:View {
         }
     }
     private func resetSelection() {
-        selected=single || linkMode ? Set(selectable.map(\.id)) : fresh
+        selected=single ? Set(selectable.map(\.id)) : fresh
         analyze=false
         keep=false
         vision=false
@@ -167,15 +164,27 @@ struct SourceSheet:View {
         report=false
     }
     @ViewBuilder private var options:some View {
-        if !linksOnly && allowed.contains(where: { !$0.linkFiles.isEmpty }) && allowed.contains(where: { !$0.localFiles.isEmpty }) {
+        if !single && mind.state.sourceRun != nil {
             Section {
-                Picker("Read", selection: $scope) {
-                    Text("All sources").tag(Scope.all)
-                    Text("Images & PDFs").tag(Scope.local)
-                    Text("Links").tag(Scope.links)
-                }.pickerStyle(.segmented).accessibilityIdentifier("source-scope")
+                Button(unfinished ? "Review unfinished reading" : "View last report") { report=true }
+                    .accessibilityIdentifier("reading-report")
+            }
+        }
+        if !allowed.isEmpty {
+            Section {
+                if allowed.contains(where: { !$0.linkFiles.isEmpty }) && allowed.contains(where: { !$0.localFiles.isEmpty }) {
+                    Picker("Read", selection: $scope) {
+                        Text("Images & PDFs").tag(Scope.local)
+                        Text("Links").tag(Scope.links)
+                        Text("All").tag(Scope.all)
+                    }.pickerStyle(.segmented).accessibilityIdentifier("source-scope")
+                }
                 if localOnly { Text("No visits to linked sites. Saved link text stays in your note.").font(.footnote) }
-            }.onChange(of: scope) { _, _ in resetSelection() }
+                if !single && fresh.isEmpty && !selectable.isEmpty {
+                    Text("No unread notes here. Select notes below to read them again.").font(.footnote)
+                }
+            } header: { Text(single ? "Read from" : "Read sources again") }
+                .onChange(of: scope) { _, _ in resetSelection() }
         }
         if linkMode {
             Section {
@@ -190,9 +199,6 @@ struct SourceSheet:View {
             openWaiting(waiting)
         }
         Section {
-            if !single && mind.state.sourceRun != nil {
-                Button("View last report") { report=true }
-            }
             if linkMode && selectable.isEmpty {
                 Text(waiting.isEmpty ? "No available links in this view." : "Import an article above to make it available for analysis.").foregroundStyle(.secondary)
             }
@@ -216,7 +222,7 @@ struct SourceSheet:View {
                         Text("Unchanged insights are kept by default. Changed text gets a new analysis.").font(.footnote)
                     }
                     Toggle("Save new insights to Knowledge",isOn:$keep)
-                    Text("Send the first 12,000 characters of your note and all saved source text, plus capture time, to \(mind.providerName) (\(mind.state.model))." + (mind.meaningEnabled ? " Text is also sent for embeddings." : "") + " API charges apply.").font(.footnote)
+                    Text("Send up to 12,000 characters from the start of the combined note and saved source text, plus capture time, to \(mind.providerName) (\(mind.state.model))." + (mind.meaningEnabled ? " Text is also sent for embeddings." : "") + " API charges apply.").font(.footnote)
                 }
             } else { Button("Set up AI for analysis") { setup=true } }
             if !picked.isEmpty {
@@ -255,6 +261,12 @@ struct SourceSheet:View {
                 }.buttonStyle(.plain).accessibilityAddTraits(selected.contains(row.id) ? .isSelected : [])
             }
         } header:{ Text("\(picked.count) of \(selectable.count) selected") }
+        }
+        if !single {
+            Section {
+                BatchLauncher(rows:refreshed ?? rows, filtered:rows.count != inbox.rows.count)
+            } header: { Text("Analyze without rereading") }
+              footer: { Text("Review the current Library selection without rereading files or visiting links.") }
         }
     }
     @ViewBuilder private func results(_ run:SourceRun) -> some View {

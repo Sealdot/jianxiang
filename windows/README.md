@@ -1,4 +1,4 @@
-# Jianxiang for Windows 4.2.2
+# Jianxiang for Windows 4.3.0
 
 An English, offline notebook for 64-bit Windows. Save a thought, a web address or a file without choosing a category. Follow-ups have their own timestamps and leave the original intact. No account, network service, AI model or package download is required.
 
@@ -20,6 +20,14 @@ The script prints the path to **Jianxiang.exe** in a new temporary directory. To
 4. Use **Ctrl+F** to search originals, URLs, file names and follow-ups. Search ignores case. **Esc** clears the focused search box. **Ctrl+N** returns to the current capture draft.
 5. Select an entry and use **Add** or **Ctrl+Enter** in the bottom field for a follow-up. Unsaved drafts stay in memory while browsing. Save them before closing or backing up.
 
+## Find a passage
+
+Try **Ctrl+F** with a quotation, a file name, \`What did I write about Amber Beacon?\` or \`琥珀航标如何使用？\`. The timeline shows a short excerpt and identifies the original, link, file name or numbered follow-up. The reading pane scrolls to the highlighted words. Search covers all stored text, including long endings. It does not read the contents of attached files.
+
+**Related** appears when an earlier note shares a distinctive phrase, such as a shared hashtag, quoted wording or a two-word proper name. The shared words appear below the note. The button opens the earlier entry and searches for the shared words. A book marker keeps its **Same book** shortcut. Clearing the search returns to the full timeline.
+
+The 4.2.2 data format and location are unchanged. Keep a backup before updating.
+
 ## Storage and recovery
 
 Saved records and attachments live in `%LOCALAPPDATA%\Jianxiang\Windows\notes.jxw`. The app keeps this file on the device. The library and its backups are **unencrypted**. Use a local folder for backups. The library limit is 64 MiB including XML and Base64 encoding. This edition targets small personal notebooks.
@@ -31,4 +39,4 @@ Saved records and attachments live in `%LOCALAPPDATA%\Jianxiang\Windows\notes.jx
 
 ## Verification
 
-`build.ps1 -Test` compiles `Tests.cs` against the finished EXE and runs three separate processes in a unique fixture directory beneath the build output. The checks cover hidden form controls, minimum window size, text and link capture, Unicode, search, file export, writer exclusion, restart, restore into a fresh library, branched follow-ups, repeated restores, ID collisions, rejected damaged input and external file changes. All examples use invented data. The test harness never opens the normal user library or displays a window. Native file dialogs and interactive desktop behavior still merit a manual check on the target system.
+`build.ps1 -Test` compiles `Tests.cs` against the finished EXE and runs four separate processes in a unique fixture directory beneath the build output. The checks cover hidden form controls, minimum window size, text and link capture, Unicode, search, file export, writer exclusion, restart, restore into a fresh library, branched follow-ups, repeated restores, ID collisions, rejected damaged input and external file changes. All examples use invented data. The test harness never opens the normal user library or displays a window. Native file dialogs and interactive desktop behavior still merit a manual check on the target system.

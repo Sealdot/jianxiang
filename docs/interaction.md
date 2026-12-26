@@ -22,7 +22,7 @@ The Mac keeps staged copies in its own store. A replaced part retains its identi
 
 The web home includes a single composer, a search box and a chronological feed. Enter saves, Shift + Enter adds a line, and Escape retains text. Save selected attachments before leaving the page. Browser storage can be cleared by the browser or by a private session ending. Pair a library before collecting anything that needs to be shared. Use Sync & recovery to inspect outstanding transfers.
 
-On iPhone, capture in Focus, then use Library to filter notes, read attachments, review individual links or import verified text. [See the iPhone guide](iphone.md) for the difference between fetching a source and sending text to a model. The standalone build supports Shortcuts. Sharing from other apps requires the App Group build.
+On iPhone, Focus can show an older passage as you write. In Library, search for a phrase and open its matching part. Choose **Revisit notes** to read attachments, refresh links or review saved text for analysis. [See the iPhone guide](iphone.md) for the difference between fetching a source and sending text to a model. The standalone build supports Shortcuts. Sharing from other apps requires the App Group build.
 
 ## Windows
 

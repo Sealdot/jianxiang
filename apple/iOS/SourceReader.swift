@@ -26,9 +26,11 @@ extension SourceCopy {
         order = ids + order.filter { !ids.contains($0) && pages[$0] != nil }
     }
 
+    var addedIDs: [String] {
+        order + (additions?.keys.filter { !order.contains($0) }.sorted() ?? [])
+    }
     var addedText: [String] {
-        let keys = order + (additions?.keys.filter { !order.contains($0) }.sorted() ?? [])
-        return ([supplement] + keys.compactMap { additions?[$0] }).filter { !$0.isEmpty }
+        ([supplement] + addedIDs.compactMap { additions?[$0] }).filter { !$0.isEmpty }
     }
     var ordered: [SourcePage] { order.compactMap { pages[$0] } }
     var title: String? { ordered.first { !$0.title.isEmpty }?.title }
@@ -39,10 +41,14 @@ extension SourceCopy {
         return first.body
     }
     var text: String {
-        (addedText + ordered.map { $0.body.hasPrefix($0.title+"\n") ? $0.body : [$0.title,$0.body].filter { !$0.isEmpty }.joined(separator:"\n") })
-            .filter { !$0.isEmpty }.joined(separator:"\n\n")
+        (addedText + ordered.map(\.savedText)).filter { !$0.isEmpty }.joined(separator:"\n\n")
     }
     var warning: String? { loadIssue ?? order.compactMap { errors[$0] }.first }
+}
+extension SourcePage {
+    var savedText: String {
+        body.hasPrefix(title+"\n") ? body : [title,body].filter { !$0.isEmpty }.joined(separator:"\n")
+    }
 }
 struct SourceFile: Sendable {
     let id:String

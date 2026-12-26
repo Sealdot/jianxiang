@@ -2,12 +2,95 @@ import Foundation
 import CryptoKit
 import NaturalLanguage
 
+// Search the saved text of each part separately. These fields are local only.
+// Neither the analysis excerpt nor its fingerprint includes lookup metadata.
+struct LocalSearchField: Equatable, Sendable {
+    let label: String
+    let value: String
+    let partID: String?
+    var matched: String? = nil
+
+    func snippet(_ range: Range<String.Index>, limit: Int) -> Self {
+        let length = min(limit, value[range].prefix(limit).count)
+        let head = min(limit == 640 ? 96 : 22, limit - length)
+        let start = value.index(range.lowerBound, offsetBy: -head, limitedBy: value.startIndex) ?? value.startIndex
+        return Self(label: label, value: String(value[start...].prefix(limit)), partID: partID,
+                    matched: String(value[range].prefix(length)))
+    }
+
+    func evidence(in note: NoteInput) -> Evidence {
+        Evidence(id:note.id, title:note.title, passage:value, date:note.date,
+                 partID:partID, field:label, matched:matched)
+    }
+}
+
+struct RecallQuery {
+    let phrases: [String]
+    private static let punctuation = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn:"?？。!！“”\"「」‘’"))
+    // Prefer a verbatim match. Strip question framing only as a second choice.
+    init(_ raw: String) {
+        let input = raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !input.isEmpty else { phrases = []; return }
+        var candidates = [input]
+        var subject = input.trimmingCharacters(in:Self.punctuation)
+        if let quote = input.range(of: #"[“「"]([^”」"]{2,})[”」"]"#, options:.regularExpression) {
+            candidates.append(String(input[quote].dropFirst().dropLast()))
+        }
+        for pattern in [
+            #"(?i)^(?:(?:what|where|when) (?:did i (?:write|save|say|read|note|learn)|do (?:i|we) know|(?:do|did) my notes say)(?: about)?|(?:find|show|tell|remind)(?: me)?(?: my)?(?: notes?)?(?: about| on| of)?|how (?:do i|can i|to) use|what (?:is|are))\s+"#,
+            #"^(?:请问|请帮我找出|帮我找找|帮我找|请找出|我之前写的|我记录的|有关|关于)"#,
+            #"(?:如何使用|怎么使用|怎么用|是什么|在哪里|在哪儿|有哪些|的笔记|的记录|的原文|的资料)$"#
+        ] {
+            subject = subject.replacingOccurrences(of:pattern, with:"", options:.regularExpression)
+        }
+        subject = subject.trimmingCharacters(in:Self.punctuation)
+        if subject.count >= 2 {
+            candidates.append(subject)
+            let noun = subject.replacingOccurrences(of:#"(?i)^(?:the|a|an)\s+"#,with:"",options:.regularExpression)
+            if noun.count >= 3 && input != subject { candidates.append(noun) }
+        }
+        var seen = Set<String>()
+        phrases = candidates.filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    static func locate(_ term: String, in value: String) -> Range<String.Index>? {
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive, .widthInsensitive]
+        if let found = value.range(of:term, options:options) { return found }
+        // OCR often breaks a phrase across lines. Return the original characters.
+        let phrase = term.contains(" ")
+        guard phrase || term.first.map({ !$0.isASCII }) == true,
+              value.rangeOfCharacter(from:.newlines) != nil else { return nil }
+        if !phrase {
+            guard term.utf8.count <= 72, term.range(of:#"^\p{Han}{2,24}$"#,options:.regularExpression) != nil else { return nil }
+            let pattern = term.map(String.init).joined(separator:#"(?:\h*\R\h*)?"#)
+            return value.range(of:pattern,options:.regularExpression)
+        }
+        let words = term.split(whereSeparator:\.isWhitespace)
+        guard (2...16).contains(words.count) else { return nil }
+        let pattern = words.map { NSRegularExpression.escapedPattern(for:String($0)) }.joined(separator:#"\s+"#)
+        return value.range(of:pattern, options:[.regularExpression,.caseInsensitive])
+    }
+
+    func hit(in fields: [LocalSearchField], limit: Int = 108) -> LocalSearchField? {
+        for phrase in phrases {
+            for field in fields {
+                if let range = Self.locate(phrase, in:field.value) { return field.snippet(range, limit:limit) }
+            }
+        }
+        return nil
+    }
+}
+
 // Derived data stays outside every record and its sync manifest. Never rewrite the source.
 struct NoteInput: Sendable, Identifiable, Equatable {
     let id: String
     let date: Date?
     let title: String
     let text: String
+    var fields: [LocalSearchField] = []
+    var passages: [LocalSearchField] {
+        fields.isEmpty && !text.isEmpty ? [.init(label:"Original text", value:text, partID:nil)] : fields
+    }
     var excerpt: String { String(text.prefix(12000)) }
     var fingerprint: String { SHA256.hash(data: Data(text.utf8)).compactMap { String(format:"%02x",$0) }.joined() }
 }
@@ -45,6 +128,10 @@ struct Evidence: Codable, Identifiable, Equatable {
     let title: String
     let passage: String
     let date: Date?
+    // Optional for question history saved before 4.3.
+    var partID: String? = nil
+    var field: String? = nil
+    var matched: String? = nil
 }
 struct Revision: Codable, Equatable {
     let body: String
@@ -309,31 +396,45 @@ struct ThoughtIndex {
         }
     }
 
-    func search(_ question: String, in thread: Inquiry, adding added: String? = nil) -> [Evidence] {
+    func search(_ question: String, in thread: Inquiry, adding added: String? = nil,
+                current: [NoteInput]? = nil) -> [Evidence] {
         let now = Self.parse(question)
         let keys = now.words.union(now.tags)
         let context = Self.parse(thread.rounds.suffix(3).map(\.question).joined(separator:" ")).words
         let comparison = thread.comparisonIDs.map { Set($0).union(thread.included ?? []) }
         let scoped = comparison ?? thread.topic.map { topic in Set(topics.first { $0.id == topic }?.members ?? []).union(thread.included ?? []) }
         let prior = Set(thread.rounds.last?.sources.map(\.id) ?? [])
-        let literal = Self.key(question)
+        let query = RecallQuery(question)
+        guard !query.phrases.isEmpty else { return [] }
         var ranked: [(Int, Int, Evidence)] = []
-        for (offset,note) in documents.enumerated() where !note.text.isEmpty {
+        for (offset,note) in (current ?? documents).enumerated() where !note.passages.isEmpty {
             guard scoped?.contains(note.id) ?? true else { continue }
             let matches = terms[note.id, default: []].intersection(keys)
             let contextual = terms[note.id, default: []].intersection(context)
-            let exact = !literal.isEmpty && note.text.localizedCaseInsensitiveContains(literal)
-            let score = matches.count * 8 + contextual.count * 3 + (exact ? 30 : 0)
+            let fields = note.passages
+            let direct = query.hit(in:fields,limit:640)
+            // An original quote outranks topic names and previous questions.
+            let score = min(matches.count * 8 + contextual.count * 3, 500) + (direct == nil ? 0 : 1000)
             guard score > 0 || scoped != nil || prior.contains(note.id) || note.id == added else { continue }
-            let best = exact ? literal : (matches.isEmpty ? contextual : matches).sorted {
-                $0.count == $1.count ? $0 < $1 : $0.count > $1.count
-            }.first
-            var start = note.text.startIndex
-            if let best, let hit = note.text.range(of:best, options:.caseInsensitive) {
-                start = note.text.index(hit.lowerBound, offsetBy:-135, limitedBy:start) ?? start
+            var hit = direct
+            if hit == nil {
+                let candidates = (matches.isEmpty ? contextual : matches).sorted {
+                    $0.count == $1.count ? $0 < $1 : $0.count > $1.count
+                }
+                for candidate in candidates.prefix(8) {
+                    for field in fields {
+                        if let range = RecallQuery.locate(candidate, in:field.value) {
+                            hit = field.snippet(range,limit:640)
+                            break
+                        }
+                    }
+                    if hit != nil { break }
+                }
             }
             let pinned = thread.comparisonIDs != nil ? thread.rounds.first?.sources.first(where:{ $0.id==note.id && note.text.contains($0.passage) }) : nil
-            let evidence = pinned ?? Evidence(id:note.id, title:note.title, passage:String(note.text[start...].prefix(640)), date:note.date)
+            guard let first = fields.first else { continue }
+            let evidence = pinned ?? hit?.evidence(in:note) ?? Evidence(id:note.id, title:note.title,
+                passage:String(first.value.prefix(640)), date:note.date, partID:first.partID, field:first.label)
             ranked.append((note.id == added ? Int.max : score + (prior.contains(note.id) ? 0 : 1),offset,evidence))
         }
         return ranked.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }.prefix(5).map { $0.2 }
@@ -385,13 +486,13 @@ struct NoteConnection: Equatable {
     static func normalized(_ text: String) -> String {
         String(text.prefix(12000)).lowercased().filter { $0.isLetter || $0.isNumber }
     }
-    static func termRange(_ term:String, in text:String) -> Range<String.Index>? {
+    static func termRange(_ term:String, in text:String, fullText:Bool=false) -> Range<String.Index>? {
         guard !term.isEmpty, term.count <= 72 else { return nil }
         // A search for “import” must not turn “important” or a URL into evidence.
         let latin = term.unicodeScalars.allSatisfy { $0.isASCII }
         let escaped=NSRegularExpression.escapedPattern(for:term)
         let pattern = latin ? "(?<![a-zA-Z0-9_])" + escaped + "(?![a-zA-Z0-9_])" : escaped
-        let fragment=String(text.prefix(12000))
+        let fragment=fullText ? text : String(text.prefix(12000))
         guard let regex=try? NSRegularExpression(pattern:#"https?://\S+|("# + pattern + ")",options:.caseInsensitive) else { return nil }
         // “决定价格” and “引导入门” contain the characters for 定价 and 导入
         // across two different words. Check both ends even for an explicit search.
@@ -493,5 +594,49 @@ struct SourceRun: Codable {
     var total:Int { remaining.count + failures.count + completed + (reading==nil ? 0 : 1) }
     mutating func interrupt() {
         if let reading { failures[reading]="Interrupted. Review before retrying. The provider may have received a request."; self.reading=nil }
+    }
+}
+
+// A draft never joins the saved index. Suggest one distinct, verifiable quote
+// with an uncommon shared phrase. No AI output or network activity is involved.
+struct RelatedPassage: Sendable {
+    let id: String
+    let term: String
+    let hit: LocalSearchField
+
+    static func find(for text:String, excluding id:String? = nil, notes:[NoteInput],
+                     hidden:Set<String> = [], hiddenPairs:Set<String> = []) -> Self? {
+        let excerpt = String(text.suffix(1200))
+        let parsed = ThoughtIndex.parse(excerpt)
+        let words = NoteConnection.candidates(words:parsed.words,tags:parsed.tags,hidden:hidden)
+        func weight(_ term:String) -> Int {
+            (parsed.tags.contains(term) ? 100 : 0) + (term.contains(" ") ? 45 : 0) + min(40,term.count)
+        }
+        let candidates = words.sorted {
+            weight($0) == weight($1) ? $0 < $1 : weight($0) > weight($1)
+        }
+        let basis = NoteConnection.normalized(excerpt)
+        guard basis.count >= 4 else { return nil }
+        for word in candidates.prefix(12) {
+            guard !Task.isCancelled, NoteConnection.termRange(word,in:excerpt) != nil else { continue }
+            var match: Self?
+            var frequency = 0
+            for note in notes where note.id != id {
+                if Task.isCancelled { return nil }
+                if let id, hiddenPairs.contains([id,note.id].sorted().joined(separator:"/")) { continue }
+                for field in note.passages {
+                    guard field.value.localizedCaseInsensitiveContains(word),
+                          let range = NoteConnection.termRange(word,in:field.value,fullText:true) else { continue }
+                    frequency += 1
+                    if match == nil && NoteConnection.normalized(field.value) != basis {
+                        match = Self(id:note.id,term:String(field.value[range]),hit:field.snippet(range,limit:108))
+                    }
+                    break
+                }
+                if frequency > max(2,notes.count/4) { break }
+            }
+            if frequency <= max(2,notes.count/4), let match { return match }
+        }
+        return nil
     }
 }

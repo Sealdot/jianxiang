@@ -12,6 +12,7 @@
 		06062294C57ECCB0666CCD05 /* KnowledgeVaultRecord.swift in Sources */ = {isa = PBXBuildFile; fileRef = C87787B0776D84CE0B345BE6 /* KnowledgeVaultRecord.swift */; };
 		06E19A0937CF5E9E7FE07E22 /* WeChatPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A71830C91ED5234BC0AB5F86 /* WeChatPage.swift */; };
 		0D6D8C833A0E2CE3391AF738 /* Sync.swift in Sources */ = {isa = PBXBuildFile; fileRef = 900A32C8AB31514347636E98 /* Sync.swift */; };
+		0F9D023A7E578A38C93DD953 /* RecallViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = D8849F0FA18D3DAB22041BE0 /* RecallViews.swift */; };
 		1414D08D9054B78C3C041EB2 /* ShareImport.swift in Sources */ = {isa = PBXBuildFile; fileRef = F1352A3A7765389989C44448 /* ShareImport.swift */; };
 		16A4EDBC68E147DB014194B3 /* InlineEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2E007CED7755F9CF90EFD1D /* InlineEditor.swift */; };
 		1A71EDB245E7B0B4F499120A /* BookOCR.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4EBBD5DADF4484CCDDD02CF /* BookOCR.swift */; };
@@ -131,6 +132,7 @@
 		C87787B0776D84CE0B345BE6 /* KnowledgeVaultRecord.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KnowledgeVaultRecord.swift; sourceTree = "<group>"; };
 		CDAA805E2A6D24CB4C224EA5 /* JianxiangApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JianxiangApp.swift; sourceTree = "<group>"; };
 		D609C28459CC297EE26ED5F2 /* PhoneDraft.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDraft.swift; sourceTree = "<group>"; };
+		D8849F0FA18D3DAB22041BE0 /* RecallViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecallViews.swift; sourceTree = "<group>"; };
 		DE6EAAB88983ACD2132B1C06 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		E2E007CED7755F9CF90EFD1D /* InlineEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InlineEditor.swift; sourceTree = "<group>"; };
 		E8553641C057F10680D20F0F /* ArticleImport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ArticleImport.swift; sourceTree = "<group>"; };
@@ -163,6 +165,7 @@
 				D609C28459CC297EE26ED5F2 /* PhoneDraft.swift */,
 				F0E7BFF20D524A699142FA24 /* PublicPage.swift */,
 				5F4C1E282B5B5E080DD17A3C /* QuickCapture.swift */,
+				D8849F0FA18D3DAB22041BE0 /* RecallViews.swift */,
 				157CA68629F2D2A7DDD2645E /* Remote.swift */,
 				45F0E07396AB5231986848BD /* SaveContentIntent.swift */,
 				5044B60BB1B6D7479E76E2E7 /* SemanticIndex.swift */,
@@ -394,6 +397,7 @@
 				95D35E2C5C3D068502B6BAB9 /* PhoneDraft.swift in Sources */,
 				9B101040E815F9C4ADEB2F9F /* PublicPage.swift in Sources */,
 				56485C7889F9618477C7C28A /* QuickCapture.swift in Sources */,
+				0F9D023A7E578A38C93DD953 /* RecallViews.swift in Sources */,
 				B22C22CA8567C3D1A22A5BA0 /* ReceiptView.swift in Sources */,
 				294A25DCD3FF33351D09539E /* Remote.swift in Sources */,
 				364FA1FC0065F52264F4E058 /* SaveContentIntent.swift in Sources */,
@@ -523,14 +527,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Group.entitlements;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				INFOPLIST_FILE = Share/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.2.2;
+				MARKETING_VERSION = 4.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(JX_BUNDLE_PREFIX).ios.share";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -542,14 +546,14 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Group.entitlements;
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				INFOPLIST_FILE = Share/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 4.2.2;
+				MARKETING_VERSION = 4.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(JX_BUNDLE_PREFIX).ios.share";
 				SDKROOT = iphoneos;
 				SKIP_INSTALL = YES;
@@ -563,13 +567,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Group.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				INFOPLIST_FILE = iOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.2.2;
+				MARKETING_VERSION = 4.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(JX_BUNDLE_PREFIX).ios";
 				SDKROOT = iphoneos;
 				SWIFT_INCLUDE_PATHS = "$(inherited) $(SDKROOT)/usr/include/libxml2";
@@ -644,13 +648,13 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Group.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 15;
+				CURRENT_PROJECT_VERSION = 16;
 				INFOPLIST_FILE = iOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 4.2.2;
+				MARKETING_VERSION = 4.3.0;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(JX_BUNDLE_PREFIX).ios";
 				SDKROOT = iphoneos;
 				SWIFT_INCLUDE_PATHS = "$(inherited) $(SDKROOT)/usr/include/libxml2";

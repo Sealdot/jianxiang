@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -237,13 +238,96 @@ namespace Jianxiang
             return DateTimeOffset.ParseExact((string)n.Attribute("utc"), "o", CultureInfo.InvariantCulture).LocalDateTime;
         }
 
+        internal sealed class Hit
+        {
+            internal XElement Note, Part;
+            internal string Label, Quote, Term;
+        }
+
+        static IEnumerable<string> Phrases(string input)
+        {
+            yield return input;
+            if (input.Length == 0) yield break;
+            var quoted = Regex.Match(input, "[“「\"]([^”」\"]{2,})[”」\"]");
+            if (quoted.Success) yield return quoted.Groups[1].Value;
+            string subject = input.Trim('?', '？', '。', '!', '！', '“', '”', '"', '「', '」').Trim();
+            subject = Regex.Replace(subject, @"^(?:(?:what|where) did i (?:write|save|say|read|note)(?: about)?|how (?:do i|can i|to) use|(?:find|show|tell|remind)(?: me)?(?: my)?(?: notes?)?(?: about| on| of)?)\s+", "",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            subject = Regex.Replace(subject, "^(请问|帮我找|关于|有关)|(如何使用|怎么使用|怎么用|是什么|在哪里|的笔记|的原文|的资料)$", "").Trim();
+            if (subject.Length >= 2 && subject != input)
+            {
+                yield return subject;
+                string noun = Regex.Replace(subject, @"^(?:a|an|the)\s+", "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                if (noun.Length >= 3 && noun != subject) yield return noun;
+            }
+        }
+
+        static Hit Locate(XElement n, string[] terms)
+        {
+            if (terms[0].Length == 0) return new Hit { Note = n };
+            foreach (var term in terms)
+            {
+                int more = 0;
+                foreach (var part in n.Elements())
+                {
+                    bool file = part.Name == "file";
+                    string value = file ? (string)part.Attribute("name") : part.Value;
+                    if (part.Name == "more") more++;
+                    int index = value.IndexOf(term, StringComparison.OrdinalIgnoreCase);
+                    if (index < 0) continue;
+                    int left = Math.Max(0, index - 12);
+                    int right = Math.Min(value.Length, index + term.Length + 50);
+                    if (left > 0 && Char.IsLowSurrogate(value[left])) left--;
+                    if (right < value.Length && Char.IsLowSurrogate(value[right])) right++;
+                    var snippet = value.Substring(left, right - left).Replace('\n', ' ').Replace('\r', ' ');
+                    return new Hit { Note = n, Part = part, Term = value.Substring(index, term.Length),
+                        Label = file ? "File name" : part.Name == "more" ? "Follow-up " + more :
+                            part.Name == "link" ? "Link" : "Original",
+                        Quote = (left == 0 ? "" : "…") + snippet + (right == value.Length ? "" : "…") };
+                }
+            }
+            return null;
+        }
+
+        internal IEnumerable<Hit> Results(string term)
+        {
+            var words = Phrases(term.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            return data.Elements("note").Select(n => Locate(n, words)).Where(hit => hit != null)
+                .OrderByDescending(hit => LocalTime(hit.Note));
+        }
+
         public IEnumerable<XElement> Search(string term)
         {
-            term = term.Trim();
-            return data.Elements("note").Where(n => n.Elements().Any(part =>
-                (part.Name == "file" ? (string)part.Attribute("name") : part.Value)
-                    .IndexOf(term, StringComparison.OrdinalIgnoreCase) >= 0))
-                .OrderByDescending(LocalTime);
+            return Results(term).Select(hit => hit.Note);
+        }
+
+        // A suggestion requires an explicit tag or a distinctive, verbatim phrase.
+        // Never use generated display strings, links or attachment bytes as evidence.
+        internal Hit Related(XElement original)
+        {
+            var text = original.Element("text").Value;
+            var sample = text.Substring(0, Math.Min(text.Length, 2400));
+            var terms = Regex.Matches(Regex.Replace(sample, @"https?://\S+", "", RegexOptions.IgnoreCase),
+                @"#[\p{L}\p{N}_-]{2,40}|[“「][^”」\r\n]{3,48}[”」]|\b[A-Z][a-z]{3,}\s+[A-Z][a-z]{3,}\b")
+                .Cast<Match>().Select(m => m.Value.Trim('“', '”', '「', '」')).Distinct()
+                .OrderByDescending(t => t.StartsWith("#", StringComparison.Ordinal)).ThenByDescending(t => t.Length)
+                .Take(12).ToArray();
+            if (terms.Length == 0) return null;
+            var when = LocalTime(original);
+            var candidates = data.Elements("note").Where(n => Id(n) != Id(original)
+                && (LocalTime(n) < when || (LocalTime(n) == when && XNode.DocumentOrderComparer.Compare(n, original) < 0))
+                && !String.Equals(n.Element("text").Value.Trim(), text.Trim(), StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(LocalTime).ToArray();
+            foreach (var term in terms)
+            {
+                foreach (var other in candidates)
+                {
+                    var hit = Locate(other, new[] {term});
+                    if (hit != null && (hit.Part.Name == "text" || hit.Part.Name == "more") &&
+                        !Regex.IsMatch(hit.Part.Value, @"https?://\S*" + Regex.Escape(term), RegexOptions.IgnoreCase)) return hit;
+                }
+            }
+            return null;
         }
 
         // The ID alone is insufficient after divergent restores. Use exact fields too.

@@ -352,7 +352,7 @@ enum JournalTab: Hashable { case focus, library, ask }
         if let note, thread.included?.contains(note.id) != true {
             thread.included = (thread.included ?? []) + [note.id]
         }
-        var sources = index.search(q, in:thread, adding:note?.id)
+        var sources = index.search(q, in:thread, adding:note?.id, current:inputs)
         if recent && thread.topic == nil && thread.comparisonIDs == nil {
             sources = inputs.lazy.filter { !$0.text.isEmpty }.prefix(5).map {
                 Evidence(id:$0.id,title:$0.title,passage:String($0.text.prefix(640)),date:$0.date)

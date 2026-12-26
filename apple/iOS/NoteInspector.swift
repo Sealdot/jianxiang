@@ -53,7 +53,10 @@ struct NoteInspector: View {
     @EnvironmentObject var inbox: Inbox
     @EnvironmentObject var mind: ThinkingSession
     let originalRow:LibraryRow
-    init(row:LibraryRow,part:String?=nil) { self.originalRow=row;self.part=part }
+    let hit: LocalSearchField?
+    init(row:LibraryRow,part:String?=nil,hit:LocalSearchField?=nil) {
+        self.originalRow=row; self.part=part; self.hit=hit
+    }
     private var row:LibraryRow { inbox.rows.first(where:{ $0.id==originalRow.id }) ?? originalRow }
     var part: String? = nil
     @State private var reviewing = false
@@ -64,6 +67,18 @@ struct NoteInspector: View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
                 if let date = row.captured { Text(date,style:.date).font(.subheadline).foregroundStyle(.secondary) }
+                if let hit {
+                    PassageCard(row:row, hit:hit)
+                    let others=row.otherMatches(for:hit)
+                    if !others.isEmpty {
+                        DisclosureGroup("Also found in this note (\(others.count))") {
+                            ForEach(others,id:\.partID) { other in
+                                PassageCard(row:row,hit:other).padding(.top,8)
+                            }
+                        }
+                    }
+                }
+                RelatedNote(text:hit?.value ?? row.note.text,excluding:row.id)
                 if !row.sources.isEmpty { SourceDetails(row:row) }
                 if let coverage=row.coverage {
                     Text(coverage).font(.footnote).foregroundStyle(JournalStyle.accent)
@@ -90,7 +105,7 @@ struct NoteInspector: View {
                             Label("Included in AI connections",systemImage:"point.3.connected.trianglepath.dotted")
                                 .font(.footnote).foregroundStyle(.secondary)
                         } else if mind.canConnectExisting(row.note) {
-                            Text("Use Analyze notes in Library to add AI connections without repeating the analysis.")
+                            Text("Use Analyze notes in Library or Revisit notes to add AI connections without repeating the analysis.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     }

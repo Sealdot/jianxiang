@@ -2,7 +2,7 @@
 
 A local-first notebook for Mac, iPhone, Windows and the web. Save a thought, link or photo without choosing a folder. Search one timeline or follow a book title from one note to the next.
 
-**[Download for Mac](https://github.com/Sealdot/jianxiang/releases/latest)** · [Install](docs/setup.md#mac) · [Web](docs/setup.md#web-library) · [iPhone 4.2.2](docs/iphone.md) · [Windows 4.2.2](windows/README.md)
+**[Download for Mac](https://github.com/Sealdot/jianxiang/releases/latest)** · [Install](docs/setup.md#mac) · [Web](docs/setup.md#web-library) · [iPhone 4.3](docs/iphone.md) · [Windows 4.3](windows/README.md)
 
 <p>
 <picture>
@@ -55,7 +55,7 @@ While writing, press <kbd>⌘ F</kbd> to look up an earlier note, then <kbd>⌘ 
 
 ## On iPhone and the web
 
-[Read sources on iPhone](docs/iphone.md) one link or attachment at a time. Version 4.2.2 keeps previously added text with the note and can repair missing text after a library merge. Use the [standalone upgrade checklist](docs/iphone.md#upgrade-without-changing-libraries) if you already have an independent installation.
+[Find a passage on iPhone](docs/iphone.md) with a few remembered words. Library and Ask look through saved text, including the ends of long articles. Open the matching image, PDF or link, or read the quote in context. **Revisit notes** brings attachment reading, link refresh and analysis into one place. Use the [standalone upgrade checklist](docs/iphone.md#upgrade-without-changing-libraries) if you already have an independent installation.
 
 [Build the iPhone app](docs/setup.md#native-builds) to share photos and links from other apps, or [run the web app](docs/setup.md#web-library) to write in your browser. Pair devices with a self-hosted library to share new entries. Existing standalone libraries stay separate. [See where your data lives and how to back it up.](docs/setup.md#data-and-backups)
 

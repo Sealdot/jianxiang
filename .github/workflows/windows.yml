@@ -1,0 +1,32 @@
+name: Windows notebook
+on:
+  push:
+    paths:
+      - 'windows/**'
+      - '.github/workflows/windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile the desktop app and exercise hidden forms in temporary libraries
+        shell: powershell
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'Jianxiang-verified'
+          .\windows\build.ps1 -Test -OutDir $out
+          $exe = Join-Path $out 'Jianxiang.exe'
+          Get-FileHash $exe -Algorithm SHA256 | Select-Object -ExpandProperty Hash
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Jianxiang-Windows-x64
+          path: ${{ runner.temp }}/Jianxiang-verified/Jianxiang.exe
+          if-no-files-found: error
+          retention-days: 1
