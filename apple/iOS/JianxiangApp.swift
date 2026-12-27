@@ -1,24 +1,6 @@
 import SwiftUI
 import QuickLook
 
-enum MediaFilter: String, CaseIterable, Identifiable {
-    case all = "All", text = "Text", link = "Link", image = "Image", document = "Document", mixed = "Mixed"
-    var id: String { rawValue }
-}
-
-enum DateFilter: String, CaseIterable, Identifiable {
-    case all = "Any time", today = "Today", week = "Last 7 days", month = "Last 30 days"
-    var id: String { rawValue }
-    var since: Date? {
-        switch self {
-        case .all: return nil
-        case .today: return Calendar.current.startOfDay(for: Date())
-        case .week: return Date().addingTimeInterval(-7 * 86400)
-        case .month: return Date().addingTimeInterval(-30 * 86400)
-        }
-    }
-}
-
 struct FilterBar: View {
     @Binding var media: MediaFilter
     @Binding var date: DateFilter
@@ -53,6 +35,44 @@ struct FilterBar: View {
             }
             Spacer()
         }.font(.subheadline)
+    }
+}
+
+struct NoSearchMatches: View {
+    var body: some View {
+        ContentUnavailableView("No matches",systemImage:"magnifyingglass",
+            description:Text("Try different words or clear your search."))
+    }
+}
+
+private struct LibrarySearchStatus: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let query: String
+    let clear: () -> Void
+
+    var body: some View {
+        let layout = typeSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment:.leading,spacing:0))
+            : AnyLayout(HStackLayout(spacing:12))
+        layout {
+            Text("Results for “\(query)”")
+                .font(.subheadline.weight(.medium))
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .accessibilityLabel("Current search")
+                .accessibilityValue(Text(verbatim:query))
+                .accessibilityIdentifier("library-active-search")
+            Button(action:clear) {
+                Text("Clear search")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(minWidth:44,minHeight:44)
+                    .contentShape(Rectangle())
+            }.accessibilityIdentifier("library-clear-search")
+        }
+        .padding(.horizontal,20)
+        .padding(.vertical,4)
+        .background(.bar)
     }
 }
 
@@ -184,8 +204,7 @@ struct JianxiangApp: App {
     @StateObject private var mind: ThinkingSession
     let store: LocalStore
     @Environment(\.scenePhase) private var scenePhase
-    @State private var knowledge = false
-    @State private var classification = ""
+    @State private var selection = LibrarySelection()
     init(inbox:Inbox,store:LocalStore) {
         self.inbox = inbox
         self.store = store
@@ -194,15 +213,9 @@ struct JianxiangApp: App {
     @State private var settings = false
     @State private var showShortcutHelp = false
     @State private var firstLibrary = true
-    @State private var starsOnly = false
-    @State private var pendingOnly = false
     @State private var showFilters = false
     @State private var remote = false
     @State private var merge = false
-    @State private var query = ""
-    @State private var media: MediaFilter = .all
-    @State private var date: DateFilter = .all
-    @State private var collection = "all"
 
     private var allCollections: [String] {
         Array(Set(inbox.rows.flatMap(\.collections))).sorted()
@@ -214,9 +227,9 @@ struct JianxiangApp: App {
         var id: String { row.id }
     }
     private var filtered: [LibraryResult] {
-        let lookup = RecallQuery(query)
+        let lookup = RecallQuery(selection.query)
         let scope = mind.libraryTopic.map { Set($0.members) }
-        let since = date.since
+        let since = selection.date.since
         let topics = lookup.phrases.isEmpty ? [] : mind.index.topics.filter {
             let name = $0.name
             return lookup.phrases.contains { name.localizedCaseInsensitiveContains($0) }
@@ -224,12 +237,7 @@ struct JianxiangApp: App {
         return inbox.rows.compactMap { row in
             if let scope, !scope.contains(row.id) { return nil }
             let thought = mind.state.readings[row.id]?.thought
-            if !classification.isEmpty && classification != thought?.category { return nil }
-            if starsOnly && !row.starred { return nil }
-            if pendingOnly && row.category != .pending { return nil }
-            if media != .all && !row.media.contains(media.rawValue) { return nil }
-            if let since, (row.captured ?? .distantPast) < since { return nil }
-            if collection != "all" && !row.collections.contains(collection) { return nil }
+            guard selection.includes(row,category:thought?.category,since:since) else { return nil }
             if lookup.phrases.isEmpty { return LibraryResult(row:row, hit:nil) }
             if let hit = lookup.hit(in:row.searchFields) { return LibraryResult(row:row, hit:hit) }
             let extra = [thought?.takeaway, thought?.title, thought?.category].compactMap { $0 }
@@ -244,24 +252,24 @@ struct JianxiangApp: App {
     private var filters: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Toggle(isOn: $starsOnly) { Label("Starred", systemImage: starsOnly ? "star.fill" : "star") }
+                Toggle(isOn: $selection.starsOnly) { Label("Starred", systemImage: selection.starsOnly ? "star.fill" : "star") }
                     .accessibilityIdentifier("timeline-stars")
-                Toggle(isOn: $pendingOnly) { Label("Unsorted", systemImage: "circle.dotted") }
+                Toggle(isOn: $selection.pendingOnly) { Label("Unsorted", systemImage: "circle.dotted") }
                     .accessibilityIdentifier("timeline-pending")
                 Spacer()
                 Button { showFilters.toggle() } label: {
-                    Image(systemName: media != .all || date != .all || collection != "all"
+                    Image(systemName: selection.media != .all || selection.date != .all || selection.collection != "all"
                           ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.title3)
                 }.buttonStyle(.borderless).accessibilityLabel("Filters").accessibilityIdentifier("timeline-filters")
             }.toggleStyle(.button).font(.subheadline)
             if showFilters {
-                Picker("AI category",selection:$classification) {
+                Picker("AI category",selection:$selection.classification) {
                     Text("All categories").tag("")
                     ForEach(Thought.categories,id:\.self) { Text($0).tag($0) }
                 }.pickerStyle(.menu)
                 ScrollView(.horizontal, showsIndicators: false) {
-                    FilterBar(media: $media, date: $date, collections: allCollections, collection: $collection)
+                    FilterBar(media: $selection.media, date: $selection.date, collections: allCollections, collection: $selection.collection)
                 }
             }
             if !inbox.message.isEmpty {
@@ -273,41 +281,55 @@ struct JianxiangApp: App {
     private var library: some View {
         let results = filtered
         let rows = results.map(\.row)
+        let noMatches = selection.noMatches(resultCount:rows.count)
         return List {
             Group {
             JournalStyle.title("Library").listRowSeparator(.hidden)
-            if query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+            if selection.activeQuery.isEmpty {
                 TopicStrip().listRowSeparator(.hidden)
-            } else if !knowledge {
+            } else if !selection.knowledge && !noMatches {
                 Text(results.count == 1 ? "1 matching note" : "\(results.count) matching notes")
                     .font(.subheadline).foregroundStyle(.secondary).listRowSeparator(.hidden)
             }
-            Picker("View",selection:$knowledge) {
+            Picker("View",selection:$selection.knowledge) {
                 Text("Notes").tag(false)
                 Text("Knowledge").tag(true)
             }.pickerStyle(.segmented).listRowSeparator(.hidden)
-            if knowledge {
-                KnowledgeList(query:query)
+            if selection.knowledge {
+                KnowledgeList(query:selection.activeQuery)
             } else {
-                SourceLauncher(rows:rows).listRowSeparator(.hidden)
+                if !noMatches {
+                    SourceLauncher(rows:rows).listRowSeparator(.hidden)
+                }
                 filters.listRowSeparator(.hidden)
                 if rows.isEmpty {
-                    ContentUnavailableView("No notes here", systemImage:"magnifyingglass",
-                        description:Text("Write a note in Focus or adjust your filters."))
-                    Button("Clear filters") {
-                        query = ""; media = .all; date = .all; collection = "all"
-                        starsOnly = false; pendingOnly = false; mind.topicID = nil; classification = ""
+                    if noMatches {
+                        NoSearchMatches()
+                    } else {
+                        ContentUnavailableView("No notes here", systemImage:"magnifyingglass",
+                            description:Text("Write a note in Focus or adjust your filters."))
+                    }
+                    if selection.hasFilters || mind.libraryTopic != nil {
+                        Button("Clear filters") {
+                            selection.clearFilters()
+                            mind.topicID = nil
+                        }
                     }
                 }
                 ForEach(results) { result in
-                    NoteLink(row:result.row,hit:result.hit)
+                    NoteLink(row:result.hit == nil ? result.row : result.row.forSearchResult(),hit:result.hit)
                 }
             }
             }.listRowBackground(JournalStyle.paper)
         }.listStyle(.plain).scrollContentBackground(.hidden).background(JournalStyle.paper)
             .environment(\.defaultMinListRowHeight, 32)
             .scrollDismissesKeyboard(.interactively)
-            .searchable(text:$query,prompt:"Find a quote, image or article")
+            .safeAreaInset(edge:.top,spacing:0) {
+                if !selection.activeQuery.isEmpty {
+                    LibrarySearchStatus(query:selection.activeQuery) { selection.clearSearch() }
+                }
+            }
+            .searchable(text:$selection.query,prompt:"Search saved notes and sources")
     }
 
     private var libraryMenu: some View {
@@ -360,8 +382,7 @@ struct JianxiangApp: App {
         .onChange(of:mind.tab) { previous, newValue in
             if previous == .focus { firstLibrary = false }
             if newValue == .library, mind.topicID != nil {
-                knowledge = false; query = ""; classification = ""; collection = "all"
-                media = .all; date = .all; starsOnly = false; pendingOnly = false
+                selection = LibrarySelection()
             }
         }
     }

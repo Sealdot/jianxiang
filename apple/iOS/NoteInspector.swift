@@ -52,43 +52,73 @@ struct ActionPlan: View {
 struct NoteInspector: View {
     @EnvironmentObject var inbox: Inbox
     @EnvironmentObject var mind: ThinkingSession
-    let originalRow:LibraryRow
+    private let noteID: String
+    private let part: String?
     let hit: LocalSearchField?
-    init(row:LibraryRow,part:String?=nil,hit:LocalSearchField?=nil) {
-        self.originalRow=row; self.part=part; self.hit=hit
+    let evidence: Evidence?
+    init(row:LibraryRow,part:String?=nil,hit:LocalSearchField?=nil,evidence:Evidence?=nil) {
+        noteID = row.id
+        self.part = part
+        self.hit = hit
+        self.evidence = evidence
     }
-    private var row:LibraryRow { inbox.rows.first(where:{ $0.id==originalRow.id }) ?? originalRow }
-    var part: String? = nil
     @State private var reviewing = false
     @State private var setup = false
     @State private var tagging = false
     @State private var tag = ""
     var body: some View {
-        ScrollView {
+        if let inspection = NoteInspection(noteID:noteID,in:inbox.rows,part:part,hit:hit,evidence:evidence) {
+            content(inspection)
+        } else {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Label("This note is unavailable.",systemImage:"exclamationmark.triangle")
+                    if let excerpt = hit?.value ?? evidence?.passage {
+                        JournalStyle.kicker("Saved excerpt")
+                        Text(verbatim:excerpt).textSelection(.enabled)
+                    }
+                }.padding(20)
+            }.navigationTitle("Note").navigationBarTitleDisplayMode(.inline)
+        }
+    }
+
+    private var optionalSetup: some View {
+        Button("Set up AI for note analysis (optional)",systemImage:"key") { setup = true }
+            .font(.footnote).foregroundStyle(.secondary)
+    }
+
+    private func content(_ inspection: NoteInspection) -> some View {
+        let row = inspection.row
+        return ScrollView {
             VStack(alignment:.leading,spacing:18) {
                 if let date = row.captured { Text(date,style:.date).font(.subheadline).foregroundStyle(.secondary) }
                 if let hit {
-                    PassageCard(row:row, hit:hit)
-                    let others=row.otherMatches(for:hit)
+                    PassageCard(row:row,hit:hit,passage:inspection.passage)
+                    let others = inspection.others
                     if !others.isEmpty {
                         DisclosureGroup("Also found in this note (\(others.count))") {
-                            ForEach(others,id:\.partID) { other in
-                                PassageCard(row:row,hit:other).padding(.top,8)
+                            ForEach(others,id:\.hit.partID) { other in
+                                PassageCard(row:row,hit:other.hit,passage:other.passage).padding(.top,8)
                             }
                         }
                     }
                 }
                 RelatedNote(text:hit?.value ?? row.note.text,excluding:row.id)
                 if !row.sources.isEmpty { SourceDetails(row:row) }
-                if let coverage=row.coverage {
+                if let coverage=row.sourceCoverage {
                     Text(coverage).font(.footnote).foregroundStyle(JournalStyle.accent)
+                }
+                if let limit=row.noteAnalysisLimit {
+                    Text(limit).font(.footnote).foregroundStyle(.secondary)
                 }
                 if let result = mind.state.readings[row.id] {
                     if result.fingerprint != row.note.fingerprint {
                         Text("Previous analysis · source text changed").foregroundStyle(JournalStyle.accent)
                         if let error=mind.errors[row.id] { Text(error).font(.footnote) }
-                        Button(mind.configured ? "Update analysis" : "Set up AI",systemImage:"arrow.clockwise") {
-                            if mind.configured { reviewing=true } else { setup=true }
+                        Group {
+                            if mind.configured {
+                                Button("Update analysis",systemImage:"arrow.clockwise") { reviewing=true }
+                            } else { optionalSetup }
                         }.disabled(mind.readingSources || mind.runningBatch || mind.jobs.contains(row.id))
                     }
                     JournalStyle.kicker("AI · " + result.thought.category)
@@ -118,7 +148,7 @@ struct NoteInspector: View {
                             reviewing = true
                         }.buttonStyle(.borderedProminent).accessibilityIdentifier("review-analysis")
                     } else {
-                        Button("Set up AI",systemImage:"key") { setup = true }
+                        optionalSetup
                     }
                 }
                 let related = mind.visible.filter { $0.members.contains(row.id) }
@@ -132,14 +162,24 @@ struct NoteInspector: View {
                 }
                 Button("Tag",systemImage:"plus") { tag = ""; tagging = true }
                 Divider()
-                JournalStyle.kicker("Original")
-                if !row.originalText.isEmpty { Text(verbatim:row.originalText).textSelection(.enabled) }
+                if !row.originalText.isEmpty {
+                    JournalStyle.kicker("My note")
+                    Text(verbatim:row.originalText).textSelection(.enabled)
+                }
                 if let store = inbox.store {
                     NavigationLink {
-                        LocalRecordDetail(store:store,record:row.record,sync:inbox.kick,highlightPartID:part)
-                            .navigationTitle("Original").navigationBarTitleDisplayMode(.inline)
+                        LocalRecordDetail(store:store,record:row.record,sync:inbox.kick,highlightPartID:inspection.detailPart)
+                            .safeAreaInset(edge:.top,spacing:0) {
+                                if row.linkFiles.contains(where:{ $0.livePageURL != nil }) {
+                                    Text("Web links open the live page. Its content may have changed.")
+                                        .font(.footnote).foregroundStyle(.secondary)
+                                        .frame(maxWidth:.infinity,alignment:.leading)
+                                        .padding(12).background(.bar)
+                                }
+                            }
+                            .navigationTitle("Note details").navigationBarTitleDisplayMode(.inline)
                             .onDisappear { inbox.refresh() }
-                    } label: { Label("Original, attachments & details",systemImage:"doc.text.magnifyingglass") }
+                    } label: { Label("Attachments & note details",systemImage:"doc.text.magnifyingglass") }
                 }
             }.frame(maxWidth:720,alignment:.leading).padding(20).frame(maxWidth:.infinity,alignment:.leading)
         }.background(JournalStyle.paper).navigationTitle("Note").navigationBarTitleDisplayMode(.inline)
@@ -153,7 +193,7 @@ struct NoteInspector: View {
                 List {
                     Text(mind.meaningEnabled ? "Send this text and capture time to \(mind.providerName) for analysis, then the text alone for AI connections. API charges may apply." : "Send only this text and its capture time to \(mind.providerName) for analysis. API charges may apply.")
                     if mind.state.readings[row.id] != nil { Text("New insights will replace this note’s previous analysis. Saved choices stay.") }
-                    if row.note.text.count > 12000 { Text("First 12,000 characters only.").foregroundStyle(.secondary) }
+                    if let limit=row.noteAnalysisLimit { Text(limit).foregroundStyle(.secondary) }
                     Text(verbatim:row.note.excerpt)
                 }.navigationTitle("Review note").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -185,10 +225,14 @@ struct KnowledgeList: View {
             (query.isEmpty || (turn.question + turn.answer).localizedCaseInsensitiveContains(query))
         }.sorted { $0.time > $1.time }
         if answers.isEmpty && kept.isEmpty {
-            ContentUnavailableView("No saved insights here",systemImage:"bookmark",
-                description:Text("Save a takeaway from a note or keep an answer from Ask."))
+            if query.isEmpty {
+                ContentUnavailableView("No saved insights here",systemImage:"bookmark",
+                    description:Text("Save a takeaway from a note or keep an answer from Ask."))
+            } else {
+                NoSearchMatches()
+            }
         }
-        ForEach(kept) { row in NoteLink(row:row) }
+        ForEach(kept) { row in NoteLink(row:query.isEmpty ? row : row.forSearchResult()) }
         ForEach(answers) { turn in
             NavigationLink {
                 ScrollView {
