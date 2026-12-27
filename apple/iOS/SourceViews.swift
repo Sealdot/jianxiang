@@ -366,23 +366,25 @@ struct SourceDetails:View {
                 if !row.hasText(file) && row.copy.errors[file.id] == nil && row.copy.loadIssue == nil {
                     Text("Not read yet").font(.caption).foregroundStyle(.secondary)
                 }
-                if file.kind=="Link",["http","https"].contains(file.url.scheme?.lowercased() ?? "") {
-                    Link(destination:file.url) { Label(file.url.host ?? "Open original",systemImage:"arrow.up.right.square") }
-                }
                 if let reason=row.copy.errors[file.id] { Text(reason).font(.callout).foregroundStyle(JournalStyle.accent) }
-                if row.copy.loadIssue == nil && row.addition(for: file) == nil && WeChatPage.identity(file.url) != nil && row.copy.problems?[file.id] != .unavailable {
-                    Button("Open & Import",systemImage:"doc.badge.arrow.up") { importing=ArticleTarget(row:row,file:file) }
-                        .disabled(mind.readingSources || mind.runningBatch || mind.jobs.contains(row.id))
-                }
                 if let page=row.copy.pages[file.id] {
-                    DisclosureGroup((row.copy.errors[file.id] == nil ? "" : "Previous ") + page.kind + " · \(page.body.count) characters") {
-                        if page.clipped { Text("Partial extraction. Review the original for missing pages or text.").font(.footnote) }
+                    DisclosureGroup((row.copy.errors[file.id] == nil ? "Saved text" : "Previously saved text") + " · \(page.kind) · \(page.body.count) characters") {
+                        if page.clipped {
+                            Text("Partial extraction. Some pages or text may be missing.").font(.footnote)
+                        }
                         if !page.title.isEmpty && !page.body.hasPrefix(page.title+"\n") { Text(verbatim:page.title).font(.headline) }
                         Text(verbatim:page.body).textSelection(.enabled)
                     }
                 }
                 if let text = row.addition(for: file) {
                     DisclosureGroup("Added text") { Text(verbatim: text).textSelection(.enabled) }
+                }
+                if let url = file.livePageURL {
+                    LivePageLink(url:url)
+                }
+                if row.copy.loadIssue == nil && row.addition(for: file) == nil && WeChatPage.identity(file.url) != nil && row.copy.problems?[file.id] != .unavailable {
+                    Button("Open & Import",systemImage:"doc.badge.arrow.up") { importing=ArticleTarget(row:row,file:file) }
+                        .disabled(mind.readingSources || mind.runningBatch || mind.jobs.contains(row.id))
                 }
                 Button(row.addition(for: file) == nil ? "Add text or screenshot" : "Edit added text", systemImage:"text.badge.plus") {
                     original = row

@@ -148,30 +148,38 @@ struct RoundView: View {
     }
     private func sourceRow(_ source: Evidence) -> some View {
         let cited = round.cited.contains { $0.id == source.id }
+        let row = inbox.rows.first { $0.id == source.id }
+        let field = row?.locate(source)
         return VStack(alignment:.leading,spacing:5) {
-            HStack {
-                if cited {
-                    Image(systemName:"checkmark.seal.fill").foregroundStyle(JournalStyle.accent)
-                        .accessibilityLabel("Cited by AI")
-                }
-                if let row = inbox.rows.first(where:{ $0.id == source.id }) {
-                    NavigationLink {
-                        SourcePassage(row:row,source:source,cited:cited)
-                    } label: {
-                        HStack(spacing:5) {
-                            Image(systemName:"arrow.up.right")
-                            if let date=source.date { Text(date,style:.date) } else { Text("Original") }
-                        }
-                    }.accessibilityHint("Open original passage")
-                } else { Text("Original unavailable") }
-            }.font(.subheadline.weight(.medium))
-            if let row = inbox.rows.first(where:{ $0.id == source.id }), let field = row.locate(source) {
+            NavigationLink {
+                SourcePassage(source:source,cited:cited)
+            } label: {
+                HStack(spacing:10) {
+                    VStack(alignment:.leading,spacing:4) {
+                        Text(row == nil ? "View saved excerpt" : "View source").font(.headline)
+                        if let date=source.date { Text(date,style:.date).font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Spacer(minLength:0)
+                    if cited {
+                        Image(systemName:"checkmark.seal.fill").foregroundStyle(JournalStyle.accent)
+                            .accessibilityLabel("Cited by AI")
+                    }
+                    Image(systemName:"chevron.forward").font(.caption.weight(.semibold))
+                        .accessibilityHidden(true)
+                }.frame(minHeight:44).contentShape(Rectangle())
+            }.accessibilityIdentifier("ask-view-source")
+            if let row, let field {
                 Text(verbatim:row.originLabel(field)).font(.caption).foregroundStyle(JournalStyle.accent)
-                if let warning = row.coverage { Text(warning).font(.caption).foregroundStyle(.secondary) }
+            } else {
+                Text(row == nil ? "The note is unavailable." : "Saved excerpt · location unverified")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let row {
+                if let warning = row.sourceCoverage { Text(warning).font(.caption).foregroundStyle(.secondary) }
                 if let reading = mind.state.readings[row.id], reading.fingerprint != row.note.fingerprint {
                     Text("Previous analysis · source text changed").font(.caption).foregroundStyle(JournalStyle.accent)
                 }
-            } else if source.field != nil { Text("Saved excerpt · check original").font(.caption) }
+            }
             HighlightedQuote(hit:source.quote).font(.callout).foregroundStyle(JournalStyle.ink)
                 .lineLimit(6).textSelection(.enabled)
         }
@@ -206,15 +214,22 @@ struct RoundView: View {
                     }
                 }
                 if editable {
-                    Button {
-                        if mind.configured { review = true } else { mind.showSettings = true }
-                    } label: {
-                        Label(mind.configured ? (round.revision == nil ? (mind.current?.comparisonIDs == nil ? "Summarize with AI" : "Compare with AI") : "Refine with AI") : "Set up AI",systemImage:"sparkles")
-                            .frame(maxWidth:.infinity).padding(.vertical,4)
-                    }.buttonStyle(.borderedProminent).accessibilityIdentifier("ask-refine")
+                    if mind.configured {
+                        Button {
+                            review = true
+                        } label: {
+                            Label(round.revision == nil ? (mind.current?.comparisonIDs == nil ? "Summarize with AI" : "Compare with AI") : "Refine with AI",systemImage:"sparkles")
+                                .frame(maxWidth:.infinity).padding(.vertical,4)
+                        }.buttonStyle(.borderedProminent).accessibilityIdentifier("ask-refine")
+                    }
                     Button(round.saved ? "Remove from Knowledge" : (round.revision == nil ? "Save passages to Knowledge" : "Save to Knowledge"),systemImage:round.saved ? "bookmark.fill" : "bookmark") {
                         mind.keep(round)
                     }.accessibilityIdentifier("keep-answer")
+                    if !mind.configured {
+                        Button("Set up AI for a written answer (optional)",systemImage:"sparkles") {
+                            mind.showSettings = true
+                        }.font(.footnote).foregroundStyle(.secondary).accessibilityIdentifier("ask-refine")
+                    }
                 }
             }
         }.sheet(isPresented:$review) { ReviewAnswer(round:round) }
@@ -336,31 +351,43 @@ private struct EvidencePicker: View {
 // Show the exact cited text before any model interpretation. Retain the
 // snapshot warning if the original no longer contains the selected words.
 struct SourcePassage: View {
-    let row: LibraryRow
+    private let noteID: String
     let source: Evidence
     let cited: Bool
     @EnvironmentObject var inbox: Inbox
+
+    init(row:LibraryRow?=nil,source:Evidence,cited:Bool) {
+        noteID = row?.id ?? source.id
+        self.source = source
+        self.cited = cited
+    }
+
     var body: some View {
-        let row = inbox.rows.first { $0.id == self.row.id } ?? self.row
-        let current = row.locate(source)
+        let row = inbox.rows.first { $0.id == noteID }
         return ScrollView {
             VStack(alignment:.leading,spacing:16) {
                 JournalStyle.kicker(cited ? "Quoted in this answer" : "Matched passage")
-                if let current {
-                    PassageCard(row:row, hit:source.quote, field:current)
+                if let row, let current = row.locate(source) {
+                    PassageCard(row:row,hit:source.quote,passage:SavedPassage(row:row,hit:source.quote,located:current))
                 } else {
-                    Label("Saved excerpt. The original changed or cannot be identified.",systemImage:"exclamationmark.triangle")
+                    Label(row == nil ? "Saved excerpt. The note is unavailable." :
+                          "Saved excerpt. The source text may have changed or the location cannot be verified.",
+                          systemImage:"exclamationmark.triangle")
                         .font(.footnote)
                     HighlightedQuote(hit:source.quote).textSelection(.enabled)
+                        .accessibilityIdentifier("source-passage")
                 }
-                if let coverage=row.coverage { Text(coverage).font(.footnote).foregroundStyle(.secondary) }
+                if let row {
+                    if let coverage=row.sourceCoverage { Text(coverage).font(.footnote).foregroundStyle(.secondary) }
+                    if let limit=row.noteAnalysisLimit { Text(limit).font(.footnote).foregroundStyle(.secondary) }
+                    NavigationLink {
+                        NoteInspector(row:row,evidence:source)
+                    } label: { Label("View note",systemImage:"note.text") }
+                }
                 if let date = source.date { Text(date,style:.date).font(.caption).foregroundStyle(.secondary) }
-                NavigationLink {
-                    NoteInspector(row:row,part:current?.partID)
-                } label: { Label("Open original and details",systemImage:"doc.text.magnifyingglass") }
             }.frame(maxWidth:720,alignment:.leading).padding(20)
         }.background(JournalStyle.paper)
-            .navigationTitle("Original").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("Source").navigationBarTitleDisplayMode(.inline)
     }
 }
 

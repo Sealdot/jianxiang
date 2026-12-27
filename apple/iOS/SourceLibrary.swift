@@ -1,5 +1,53 @@
 import Foundation
 
+enum MediaFilter: String, CaseIterable, Identifiable {
+    case all = "All", text = "Text", link = "Link", image = "Image", document = "Document", mixed = "Mixed"
+    var id: String { rawValue }
+}
+
+enum DateFilter: String, CaseIterable, Identifiable {
+    case all = "Any time", today = "Today", week = "Last 7 days", month = "Last 30 days"
+    var id: String { rawValue }
+    var since: Date? {
+        switch self {
+        case .all: return nil
+        case .today: return Calendar.current.startOfDay(for: Date())
+        case .week: return Date().addingTimeInterval(-7 * 86400)
+        case .month: return Date().addingTimeInterval(-30 * 86400)
+        }
+    }
+}
+
+struct LibrarySelection {
+    var query = ""
+    var knowledge = false
+    var starsOnly = false
+    var pendingOnly = false
+    var media: MediaFilter = .all
+    var date: DateFilter = .all
+    var collection = "all"
+    var classification = ""
+
+    var activeQuery: String { query.trimmingCharacters(in:.whitespacesAndNewlines) }
+    var hasFilters: Bool {
+        starsOnly || pendingOnly || media != .all || date != .all || collection != "all" || !classification.isEmpty
+    }
+
+    func noMatches(resultCount: Int) -> Bool { resultCount == 0 && !activeQuery.isEmpty }
+
+    mutating func clearSearch() { query = "" }
+    mutating func clearFilters() { self = LibrarySelection(query:query,knowledge:knowledge) }
+
+    func includes(_ row: LibraryRow, category: String?, since: Date?) -> Bool {
+        (classification.isEmpty || classification == category)
+            && (!starsOnly || row.starred)
+            && (!pendingOnly || row.category == .pending)
+            && (media == .all || row.media.contains(media.rawValue))
+            && (since.map { (row.captured ?? .distantPast) >= $0 } ?? true)
+            && (collection == "all" || row.collections.contains(collection))
+    }
+}
+
 struct LibraryRow: Identifiable {
     let record: LocalRecord
     let parts: [ItemPart]
@@ -16,6 +64,13 @@ struct LibraryRow: Identifiable {
     let note: NoteInput
     let searchFields: [LocalSearchField]
     var id: String { record.id }
+    private var isSearchResult = false
+
+    func forSearchResult() -> Self {
+        var result = self
+        result.isSearchResult = true
+        return result
+    }
 
     static func category(_ kind: String) -> String {
         switch kind {
@@ -139,26 +194,150 @@ struct LibraryRow: Identifiable {
         return field.label + " · Saved copy"
     }
 
-    func otherMatches(for hit: LocalSearchField) -> [LocalSearchField] {
-        guard let term=hit.matched else { return [] }
-        var ids=Set([hit.partID])
-        return note.passages.compactMap { field in
-            guard !ids.contains(field.partID), let range=RecallQuery.locate(term,in:field.value) else { return nil }
-            ids.insert(field.partID)
-            return field.snippet(range,limit:108)
+    fileprivate func fields(containing hit: LocalSearchField) -> [LocalSearchField] {
+        guard !hit.value.isEmpty else { return [] }
+        return searchFields.filter {
+            $0.label == hit.label && $0.partID == hit.partID && $0.value.contains(hit.value)
         }
     }
 
+    func locate(_ hit: LocalSearchField) -> LocalSearchField? {
+        uniqueField(containing:hit.value,among:fields(containing:hit))
+    }
+
+    func sourceFile(for field: LocalSearchField) -> SourceFile? {
+        guard let id = field.partID, !id.isEmpty else { return nil }
+        let files = sources.filter { $0.id == id }
+        guard files.count == 1, let file = files.first else { return nil }
+        if file.url.isFileURL {
+            guard record.kind != "item" || parts.filter({ $0.id == id }).count == 1,
+                  let info = try? file.url.resourceValues(forKeys:[.isRegularFileKey,.isReadableKey,.isSymbolicLinkKey]),
+                  info.isRegularFile == true, info.isReadable == true, info.isSymbolicLink != true else { return nil }
+        }
+        return file
+    }
+
     // A historical quotation is a snapshot. Never silently retarget it to a
-    // different attachment containing the same words.
+    // different attachment or jump to the first of multiple occurrences.
     func locate(_ evidence: Evidence) -> LocalSearchField? {
         guard evidence.id == id, !evidence.passage.isEmpty else { return nil }
         let matches = note.passages.filter { field in
-            if let label = evidence.field, (field.label != label || field.partID != evidence.partID) { return false }
+            if let label = evidence.field, field.label != label { return false }
+            if evidence.field != nil || evidence.partID != nil {
+                guard field.partID == evidence.partID else { return false }
+            }
             return field.value.contains(evidence.passage)
         }
-        guard matches.count == 1 else { return nil }
-        return matches.first
+        return uniqueField(containing:evidence.passage,among:matches)
+    }
+
+    fileprivate func uniqueField(containing excerpt: String, among matches: [LocalSearchField]) -> LocalSearchField? {
+        guard matches.count == 1, let field = matches.first, field.uniqueRange(of:excerpt) != nil else { return nil }
+        return field
+    }
+}
+
+struct SavedPassage {
+    let field: LocalSearchField
+    let file: SourceFile?
+    let range: NSRange?
+    let repeated: Bool
+
+    init(row: LibraryRow, hit: LocalSearchField, located: LocalSearchField) {
+        field = located
+        file = row.sourceFile(for:located)
+        range = located.contextRange(for:hit)
+        repeated = false
+    }
+
+    fileprivate init(repeated field: LocalSearchField, file: SourceFile) {
+        self.field = field
+        self.file = file
+        range = nil
+        repeated = true
+    }
+}
+
+// Resolve navigation from the current library. A repeated excerpt can establish
+// that the hit still exists without establishing a position within its source.
+struct NoteInspection {
+    struct OtherMatch {
+        let hit: LocalSearchField
+        let passage: SavedPassage
+    }
+
+    let row: LibraryRow
+    let passage: SavedPassage?
+    let others: [OtherMatch]
+    let detailPart: String?
+
+    init?(noteID: String, in rows: [LibraryRow], part: String? = nil,
+          hit: LocalSearchField? = nil, evidence: Evidence? = nil) {
+        guard let current = rows.first(where:{ $0.id == noteID }) else { return nil }
+        row = current
+        guard let hit, evidence == nil else {
+            passage = nil
+            others = []
+            if let evidence { detailPart = current.locate(evidence)?.partID }
+            else { detailPart = part }
+            return
+        }
+        let matches = part == nil || part == hit.partID ? current.fields(containing:hit) : []
+        let located = current.uniqueField(containing:hit.value,among:matches)
+        detailPart = located?.partID
+        // A current Library hit can identify one saved source even when its
+        // words repeat. Never apply this fallback to metadata or Ask history.
+        if let located {
+            passage = SavedPassage(row:current,hit:hit,located:located)
+        } else if matches.count == 1, let field = matches.first,
+           let term = hit.matched, !term.isEmpty, hit.value.contains(term),
+           current.note.passages.contains(field), let file = current.sourceFile(for:field) {
+            passage = SavedPassage(repeated:field,file:file)
+        } else {
+            passage = nil
+        }
+        guard !matches.isEmpty, let term = hit.matched, !term.isEmpty else {
+            others = []
+            return
+        }
+
+        var seen = Set([hit.partID])
+        others = current.note.passages.compactMap { field in
+            guard !seen.contains(field.partID),
+                  let range = RecallQuery.locate(term,in:field.value) else { return nil }
+            let other = field.snippet(range,limit:108)
+            guard let saved = current.locate(other) else { return nil }
+            seen.insert(field.partID)
+            return OtherMatch(hit:other,passage:SavedPassage(row:current,hit:other,located:saved))
+        }
+    }
+}
+
+extension LocalSearchField {
+    func uniqueRange(of excerpt: String) -> Range<String.Index>? {
+        uniqueRange(of:excerpt,within:value.startIndex..<value.endIndex)
+    }
+
+    private func uniqueRange(of excerpt: String, within scope: Range<String.Index>) -> Range<String.Index>? {
+        guard !excerpt.isEmpty, let first = value.range(of:excerpt,range:scope) else { return nil }
+        // Advance from the start so overlapping copies also count.
+        let next = value.unicodeScalars.index(after:first.lowerBound)
+        if next >= scope.upperBound { return first }
+        guard value.range(of:excerpt,range:next..<scope.upperBound) == nil else { return nil }
+        return first
+    }
+
+    func contextRange(for hit: LocalSearchField) -> NSRange? {
+        guard value != hit.value, let quote = uniqueRange(of:hit.value) else { return nil }
+        let match = hit.matched.flatMap { uniqueRange(of:$0,within:quote) } ?? quote
+        return NSRange(match,in:value)
+    }
+}
+
+extension SourceFile {
+    var livePageURL: URL? {
+        guard kind == "Link", url.host != nil, ["http","https"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
     }
 }
 
@@ -187,7 +366,7 @@ extension LibraryRow {
         let count = sources.filter(hasText).count
         return count > 0 && count < sources.count ? "Partly read · \(count) of \(sources.count) sources" : nil
     }
-    var coverage: String? {
+    var sourceCoverage: String? {
         var hints = [String]()
         if copy.loadIssue != nil { hints.append("Saved source text unavailable") }
         else if textOnly { hints.append("Based on your note only") }
@@ -197,8 +376,16 @@ extension LibraryRow {
         else if copy.ordered.isEmpty && !copy.addedText.isEmpty { hints.append("Based on added text") }
         if let partial { hints.append(partial) }
         if copy.ordered.contains(where:{ $0.clipped }) { hints.append("Partial extraction") }
-        if note.text.utf8.count > 12000 && note.text.prefix(12001).count > 12000 { hints.append("AI analysis covers only the first 12,000 characters") }
         return hints.isEmpty ? nil : hints.joined(separator:" · ")
+    }
+    var noteAnalysisLimit: String? {
+        guard note.text.utf8.count > 12000, note.text.prefix(12001).count > 12000 else { return nil }
+        return "AI note analysis uses the first 12,000 characters. Local search can find later saved text."
+    }
+    var coverage: String? {
+        if isSearchResult { return sourceCoverage }
+        let details = [sourceCoverage, noteAnalysisLimit].compactMap { $0 }
+        return details.isEmpty ? nil : details.joined(separator:"\n")
     }
     var sourceLabel: String {
         if copy.loadIssue != nil { return "Check saved text" }

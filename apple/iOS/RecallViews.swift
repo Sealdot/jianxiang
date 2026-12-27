@@ -15,52 +15,74 @@ struct HighlightedQuote: View {
     var body: some View { Text(text) }
 }
 
+struct LivePageLink: View {
+    let url: URL
+    var body: some View {
+        Link(destination:url) {
+            VStack(alignment:.leading,spacing:4) {
+                Label("Open live webpage",systemImage:"arrow.up.right.square")
+                Text("The page may have changed since you saved it.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityLabel(Text(verbatim:"Open live webpage, \(url.absoluteString)"))
+        .accessibilityHint("The page may have changed since you saved it.")
+    }
+}
+
 struct PassageCard: View {
     @EnvironmentObject var inbox: Inbox
     let row: LibraryRow
     let hit: LocalSearchField
-    var field: LocalSearchField? = nil
+    let passage: SavedPassage?
     @State private var preview: URL?
     @State private var directory: URL?
     @State private var issue = ""
     @State private var preparing = false
 
-    private var current: LocalSearchField? {
-        field ?? row.searchFields.first {
-            $0.label == hit.label && $0.partID == hit.partID && $0.value.contains(hit.value)
-        }
-    }
-
     var body: some View {
-        let saved = current
-        return VStack(alignment:.leading,spacing:12) {
-            Text(verbatim:row.originLabel(saved ?? hit)).font(.subheadline.weight(.medium))
+        VStack(alignment:.leading,spacing:12) {
+            Text(verbatim:passage.map { row.originLabel($0.field) } ?? hit.label).font(.subheadline.weight(.medium))
                 .foregroundStyle(JournalStyle.accent)
-            HighlightedQuote(hit:hit).font(.system(.body,design:.serif))
+            Group {
+                if passage?.repeated == true { Text(verbatim:hit.value) }
+                else { HighlightedQuote(hit:hit) }
+            }.font(.system(.body,design:.serif))
                 .lineSpacing(4).textSelection(.enabled)
                 .frame(maxWidth:.infinity,alignment:.leading)
                 .accessibilityIdentifier("source-passage")
-            if let saved {
-                if let file = row.sources.first(where:{ $0.id == saved.partID }) {
-                    if file.kind == "Link", ["http","https"].contains(file.url.scheme?.lowercased() ?? "") {
-                        Link(destination:file.url) { Label("Open original link",systemImage:"arrow.up.right.square") }
-                        Text(verbatim:file.url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            if let passage {
+                let saved = passage.field
+                if passage.repeated {
+                    Text("This excerpt repeats, so we can’t pinpoint one match. Read the saved text from the beginning.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                if passage.range != nil || passage.repeated {
+                    NavigationLink {
+                        PassageReader(text:saved.value,match:passage.range)
+                            .navigationTitle(saved.label == "Original text" ? "My note" : "Saved text")
+                            .navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        Label(saved.label == "Original text" ? "Read saved note text" : "Read saved text",
+                              systemImage:passage.repeated ? "doc.plaintext" : "text.magnifyingglass")
+                    }
+                    .accessibilityIdentifier("read-in-context")
+                }
+                if let file = passage.file {
+                    if row.hasText(file), row.copy.errors[file.id] != nil, saved.label != "Link" {
+                        Text("Showing the last saved text.").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !passage.repeated, let url = file.livePageURL {
+                        LivePageLink(url:url)
+                        Text(verbatim:url.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     } else if file.url.isFileURL, file.kind == "Image" || file.kind == "PDF" {
                         Button(file.kind == "PDF" ? "Open original PDF" : "Open original image",
                                systemImage:file.kind == "PDF" ? "doc" : "photo") { open(file) }
                             .disabled(preparing)
                     }
-                    if row.copy.errors[file.id] != nil { Text("Showing the last saved copy.").font(.footnote) }
-                }
-                if saved.value != hit.value {
-                    NavigationLink {
-                        PassageReader(text:saved.value, hit:hit)
-                            .navigationTitle(saved.label).navigationBarTitleDisplayMode(.inline)
-                    } label: { Label("Read in context",systemImage:"text.magnifyingglass") }
-                        .accessibilityIdentifier("read-in-context")
                 }
             } else if hit.label != "AI analysis" && hit.label != "Topic" {
-                Text("Saved excerpt. Search again to see the current text.").font(.footnote)
+                Text("Saved excerpt. Its location could not be verified.").font(.footnote).foregroundStyle(.secondary)
             }
             if !issue.isEmpty { Text(issue).font(.footnote).foregroundStyle(.secondary) }
         }
@@ -92,28 +114,49 @@ struct PassageCard: View {
     }
 }
 
-// Locate the exact snapshot first, then the matched words within that snapshot.
-// TextKit uses UTF-16 offsets, including for emoji and composed characters.
 struct PassageReader: UIViewRepresentable {
     let text: String
-    let hit: LocalSearchField
-    func makeUIView(context: Context) -> UITextView {
-        let view=UITextView()
+    let match: NSRange?
+
+    final class TextView: UITextView {
+        var initialMatch: NSRange?
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            guard let match = initialMatch, bounds.width > 0, bounds.height > 0 else { return }
+            initialMatch = nil
+            layoutManager.ensureLayout(for:textContainer)
+            let glyphs = layoutManager.glyphRange(forCharacterRange:match,actualCharacterRange:nil)
+            let target = layoutManager.boundingRect(forGlyphRange:glyphs,in:textContainer)
+            let top = -adjustedContentInset.top
+            let bottom = max(top,contentSize.height - bounds.height + adjustedContentInset.bottom)
+            let offset = target.minY + textContainerInset.top - bounds.height * 0.25
+            setContentOffset(CGPoint(x:contentOffset.x,y:min(max(offset,top),bottom)),animated:false)
+        }
+    }
+
+    func makeUIView(context: Context) -> TextView {
+        let view=TextView(usingTextLayoutManager:false)
         view.isEditable=false
         view.textContainerInset=UIEdgeInsets(top:22,left:16,bottom:36,right:16)
         view.adjustsFontForContentSizeCategory=true
-        let content = NSMutableAttributedString(string:text, attributes:[
-            .font:UIFont.preferredFont(forTextStyle:.body), .foregroundColor:UIColor.label])
-        guard let quote = text.range(of:hit.value) else { view.attributedText=content; return view }
-        let match = hit.matched.flatMap { text.range(of:$0, range:quote) } ?? quote
-        let range = NSRange(match,in:text)
-        content.addAttributes([.backgroundColor:UIColor.systemYellow.withAlphaComponent(0.4),
-                               .underlineStyle:NSUnderlineStyle.single.rawValue], range:range)
-        view.attributedText=content
-        DispatchQueue.main.async { view.scrollRangeToVisible(range) }
+        view.accessibilityIdentifier="saved-passage-reader"
         return view
     }
-    func updateUIView(_ view:UITextView, context:Context) {}
+
+    func updateUIView(_ view:TextView, context:Context) {
+        let font = UIFont.preferredFont(forTextStyle:.body,compatibleWith:view.traitCollection)
+        let color = UIColor.systemYellow.withAlphaComponent(0.4)
+        let content = NSMutableAttributedString(string:text, attributes:[
+            .font:font, .foregroundColor:UIColor.label])
+        if let match {
+            content.addAttributes([.backgroundColor:color,.underlineStyle:NSUnderlineStyle.single.rawValue],range:match)
+        }
+        guard view.attributedText != content else { return }
+        view.initialMatch=match
+        view.attributedText=content
+        view.setNeedsLayout()
+    }
 }
 
 struct RelatedNote: View {
