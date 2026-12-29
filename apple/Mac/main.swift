@@ -34,6 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var findWindow: NSWindow?
     private var libraryWindow: NSWindow?
     private var lastThought: LocalRecord?
+    private var readingItem: NSMenuItem?
     private var latestItem: NSMenuItem?
     private var receiptTimer: Timer?
     private var storeIssue: String?
@@ -44,8 +45,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         PairedEndpoint.observe("armed")
         KnowledgeVault.shared.start()
+        WRReader.shared.start()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let image = NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: "Jianxiang") {
+        if let image = NSImage(named: "MenuMark") ?? NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: "Jianxiang") {
             item.button?.image = image
         } else {
             item.button?.title = "Jianxiang"
@@ -85,6 +87,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         write.target = self
         let find = menu.addItem(withTitle: "Open Jianxiang", action: #selector(showFind), keyEquivalent: "f")
         find.target = self
+        if !MacRuntimeProfile.isPreview {
+            let reading = menu.addItem(withTitle: WRReader.shared.hasLibrary ? "WeRead library…" : "Connect WeRead…",action:#selector(showWeRead),keyEquivalent:"")
+            reading.target = self
+            readingItem = reading
+        }
         let tools = NSMenu()
         let management = menu.addItem(withTitle: "Settings and tools", action: nil, keyEquivalent: "")
         management.submenu = tools
@@ -123,6 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
         if context {
             let menu = menu ?? buildMenu()
+            readingItem?.title = WRReader.shared.hasLibrary ? "WeRead library…" : "Connect WeRead…"
             self.menu = menu
             refreshMenu()
             menu.popUp(positioning: nil, at: anchor, in: nil)
@@ -302,6 +310,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         window.orderFrontRegardless()
     }
 
+    @objc private func showWeRead() { WRReader.shared.open() }
+
     @objc private func showFind() {
         guard let store else { reportFailure(storeIssue ?? state.title); return }
         if findWindow == nil {
@@ -388,8 +398,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.capture = nil
                 self.panel = nil
                 self.feedback(" Saved")
-                self.refreshTimeline()
+                (self.findWindow?.contentView as? QuickFindView)?.didCapture(record, in: store)
                 self.auto?.kick()
+                // Only newly saved links may load automatically. Older links require a reader action.
+                if !MacRuntimeProfile.isPreview {
+                    Task(priority: .utility) { await LinkIndex.shared.index(store, record: record) }
+                }
                 PostSave.recognize(record, store: store) { [weak self] in
                     self?.receipt?.update()
                     self?.refreshTimeline()

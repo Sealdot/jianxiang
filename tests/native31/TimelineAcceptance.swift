@@ -2,7 +2,6 @@ import Foundation
 
 // Exercise the real on-disk queue and search engine in two independent temporary stores.
 // There is no app process, device, network access, default library or UI session.
-@main
 enum TimelineAcceptance {
     static func main() throws {
         let parent = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

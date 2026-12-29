@@ -2,9 +2,31 @@ import AppKit
 import Quartz
 import SwiftUI
 
-// Display the full text, files, source, time, collections and annotations.
-// Parts are stored without extensions. A temporary copy with the original filename
-// lets macOS choose the appropriate app or Quick Look preview.
+// One timeline owns a session. Never write reading positions into source or sync files.
+@MainActor final class ReadingSession {
+    struct Position {
+        let character: Int
+        let offset: CGFloat
+    }
+    var positions: [URL: Position] = [:]
+    var fontSize: CGFloat = 16
+}
+
+private final class ReadingTextView: NSTextView {
+    override func keyDown(with event: NSEvent) {
+        let flags = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if event.keyCode == 53, flags.isEmpty, enclosingScrollView?.isFindBarVisible != true {
+            window?.performClose(nil)
+            return
+        }
+        if event.keyCode == 49, flags.isEmpty || flags == .shift {
+            if flags == .shift { scrollPageUp(nil) } else { scrollPageDown(nil) }
+            return
+        }
+        super.keyDown(with: event)
+    }
+}
+
 @MainActor
 final class RecordDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate {
     struct Row {
@@ -17,54 +39,107 @@ final class RecordDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate
     var onRelated: ((TimelineLink) -> Void)?
     private let record: LocalRecord
     private let store: LocalStore
-    private let manifest: [ItemPart]        // Reuse this manifest in stagedCopy.
-    var rows: [Row] = []                    // Expose the rows to tests.
+    private let manifest: [ItemPart]
+    var rows: [Row] = []
+    private let reading: ReadingSession
+    private var pageKey: URL?
+    private var searchTerm: String
+    private var restorePending = false
+    private var restoring = false
+    private let toTop = NSButton(title: "", target: nil, action: nil)
     private let info = NSTextField(labelWithString: "")
+    private let sourceIcon = NSImageView()
+    private let textScroll = NSScrollView()
+    private let files = NSScrollView()
+    private let headerLine = NSBox()
+    private let footerLine = NSBox()
+    private var controls: NSView!
+    private let copyLink = NSButton(title: "Copy link", target: nil, action: nil)
+    private let smaller = NSButton(title: "", target: nil, action: nil)
+    private let larger = NSButton(title: "", target: nil, action: nil)
+    private var fontSize: CGFloat = 16
+    private var currentPage: IndexedLink.Entry?
+    private var feedback: Task<Void, Never>?
     private let table = NSTableView()
-    private let openButton = NSButton(title: "Open", target: nil, action: nil)
+    private let openButton = ReaderAction(title: "Open file", target: nil, action: nil)
     private let previewButton = NSButton(title: "Quick Look", target: nil, action: nil)
     private let status = NSTextField(labelWithString: "")
     private let preview = PreviewSource()
+    private let editor = ReadingTextView(frame: NSRect(x: 0, y: 0, width: 532, height: 148))
+    private let indexedLinks: [IndexedLink]
+    private let originalText: String
+    private let retryButton = NSButton(title: "Retry", target: nil, action: nil)
 
-    init(record: LocalRecord, store: LocalStore, highlightPartID: String? = nil) {
+    init(record: LocalRecord, store: LocalStore, highlightPartID: String? = nil,
+         searchTerm: String = "", reading: ReadingSession? = nil) {
+        let session = reading ?? ReadingSession()
+        self.reading = session
+        self.fontSize = session.fontSize
+        self.searchTerm = searchTerm.trimmingCharacters(in: .whitespacesAndNewlines)
         self.record = record
         self.store = store
         let parts = record.kind == "item" ? (try? store.itemManifest(record)) ?? [] : []
         self.manifest = parts.sorted { $0.position < $1.position }
-        super.init(frame: NSRect(x: 0, y: 0, width: 560, height: 632))
-        let inspector = NSHostingView(rootView: ScrollView {
-            TimelineInspector(record: record, store: store) { [weak self] link in
-                self?.onRelated?(link)
-            }.padding(16)
+        indexedLinks = IndexedLink.links(store, record, parts: parts)
+        originalText = (record.kind == "item" ? manifest.compactMap { $0.kind == "text" ? $0.text : nil }
+                        : [record.text].compactMap { $0 }).joined(separator: "\n\n")
+        super.init(frame: NSRect(x: 0, y: 0, width: 680, height: 690))
+        controls = NSHostingView(rootView: TimelineInspector(record: record, store: store) { [weak self] link in
+            self?.onRelated?(link)
         })
-        inspector.frame = NSRect(x: 0, y: 380, width: 560, height: 252)
-        inspector.autoresizingMask = [.width, .height]
-        addSubview(inspector)
-
-        info.frame = NSRect(x: 14, y: 348, width: 532, height: 20)
-        info.font = .systemFont(ofSize: 12, weight: .medium)
+        for line in [headerLine, footerLine] { line.boxType = .separator; addSubview(line) }
+        sourceIcon.contentTintColor = ReaderTheme.accent
+        info.font = .systemFont(ofSize: 13, weight: .medium)
         info.lineBreakMode = .byTruncatingTail
-        info.stringValue = RecordLabels.meta(record, store: store)
-        addSubview(info)
+        info.toolTip = RecordLabels.meta(record, store: store)
+        status.font = .systemFont(ofSize: 12)
+        status.lineBreakMode = .byTruncatingTail
+        status.textColor = .secondaryLabelColor
+        status.setAccessibilityIdentifier("detail-status")
+        for view in [sourceIcon, info, status, controls!] as [NSView] { addSubview(view) }
 
-        // Preserve the complete text, concatenating manifest parts in order.
-        let texts = record.kind == "item" ? manifest.compactMap { $0.kind == "text" ? $0.text : nil }
-            : [record.text].compactMap { $0 }
-        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 532, height: 148))
+        toTop.target = self
+        toTop.action = #selector(returnToTop)
+        toTop.isBordered = false
+        toTop.image = NSImage(systemSymbolName: "arrow.up.circle", accessibilityDescription: nil)
+        toTop.imagePosition = .imageLeading
+        toTop.imageHugsTitle = true
+        toTop.alignment = .left
+        toTop.lineBreakMode = .byTruncatingTail
+        toTop.font = .systemFont(ofSize: 13, weight: .medium)
+        toTop.contentTintColor = ReaderTheme.accent
+        toTop.setAccessibilityIdentifier("detail-top")
+        toTop.setAccessibilityLabel("Back to top")
+        toTop.isHidden = true
+        addSubview(toTop)
+
+        // One native text document. Resizing the window grows the reading area.
         editor.isEditable = false
-        editor.textContainerInset = NSSize(width: 6, height: 8)
+        editor.isSelectable = true
+        editor.drawsBackground = false
+        editor.textContainerInset = NSSize(width: 0, height: 18)
+        editor.textContainer?.lineFragmentPadding = 0
         editor.isVerticallyResizable = true
         editor.autoresizingMask = [.width]
         editor.textContainer?.widthTracksTextView = true
-        editor.isSelectable = true
-        editor.font = .systemFont(ofSize: 14)
-        editor.string = texts.joined(separator: "\n\n")
+        editor.selectedTextAttributes = [.backgroundColor: ReaderTheme.selection]
         editor.setAccessibilityIdentifier("detail-text")
-        let textScroll = NSScrollView(frame: NSRect(x: 14, y: 190, width: 532, height: 150))
+        editor.setAccessibilityLabel("Saved text")
+        editor.usesFindBar = true
         textScroll.documentView = editor
-        textScroll.hasVerticalScroller = true
+        // Keep the native document and gestures, without a gutter or a thumb over the last glyph.
+        textScroll.hasVerticalScroller = false
+        textScroll.hasHorizontalScroller = false
+        textScroll.verticalScrollElasticity = .allowed
+        textScroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrolled),
+            name: NSView.boundsDidChangeNotification, object: textScroll.contentView)
         textScroll.drawsBackground = false
         addSubview(textScroll)
+        if !indexedLinks.isEmpty {
+            NotificationCenter.default.addObserver(self, selector: #selector(linkChanged(_:)),
+                                                   name: LinkIndex.changed, object: nil)
+        }
 
         if record.kind == "item" {
             for part in manifest where part.kind != "text" {
@@ -85,46 +160,52 @@ final class RecordDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate
             }
         }
 
-        let scroll = NSScrollView(frame: NSRect(x: 0, y: 66, width: 560, height: 118))
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("part"))
-        column.width = 540
+        column.resizingMask = .autoresizingMask
         table.addTableColumn(column)
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
         table.headerView = nil
         table.dataSource = self
         table.delegate = self
+        table.allowsEmptySelection = false
+        table.rowHeight = 26
+        table.style = .inset
+        table.backgroundColor = .clear
         table.setAccessibilityIdentifier("detail-parts")
-        scroll.documentView = table
-        scroll.hasVerticalScroller = true
-        scroll.drawsBackground = false
-        addSubview(scroll)
-
-        status.frame = NSRect(x: 12, y: 42, width: 536, height: 18)
-        status.font = .systemFont(ofSize: 11)
-        status.textColor = .secondaryLabelColor
-        status.setAccessibilityIdentifier("detail-status")
-        addSubview(status)
-        openButton.frame = NSRect(x: 12, y: 8, width: 92, height: 26)
-        openButton.bezelStyle = .rounded
-        openButton.target = self; openButton.action = #selector(openSelected)
-        openButton.setAccessibilityIdentifier("detail-open")
-        addSubview(openButton)
-        previewButton.frame = NSRect(x: 112, y: 8, width: 92, height: 26)
-        previewButton.bezelStyle = .rounded
-        previewButton.target = self; previewButton.action = #selector(previewSelected)
-        previewButton.keyEquivalent = " "
-        previewButton.setAccessibilityIdentifier("detail-preview")
-        addSubview(previewButton)
-
-        for view in [info,textScroll,scroll,status] as [NSView] { view.autoresizingMask = [.width] }
-        if rows.isEmpty {
-            scroll.isHidden = true
-            openButton.isHidden = true
-            previewButton.isHidden = true
-            textScroll.frame = NSRect(x: 14, y: 18, width: 532, height: 322)
-        } else if texts.isEmpty {
-            textScroll.isHidden = true
-            scroll.frame = NSRect(x: 0, y: 66, width: 560, height: 274)
+        files.documentView = table
+        files.hasVerticalScroller = true
+        files.autohidesScrollers = true
+        files.drawsBackground = false
+        addSubview(files)
+        files.isHidden = rows.isEmpty || (rows.count == 1 && rows.first?.kind == "link")
+        for (button, action, id) in [
+            (openButton, #selector(openSelected), "open"), (previewButton, #selector(previewSelected), "preview"),
+            (copyLink, #selector(copyAddress), "copy-link"), (retryButton, #selector(retryLink), "wechat-retry"),
+            (smaller, #selector(changeSize(_:)), "smaller"), (larger, #selector(changeSize(_:)), "larger")
+        ] {
+            button.bezelStyle = .rounded
+            button.target = self
+            button.action = action
+            button.setAccessibilityIdentifier("detail-" + id)
+            addSubview(button)
         }
+        for (button, label, symbol) in [(smaller,"Decrease text size","textformat.size.smaller"),
+                                        (larger,"Increase text size","textformat.size.larger")] {
+            button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)?
+                .withSymbolConfiguration(.init(pointSize: 16, weight: .medium))
+            button.imagePosition = .imageOnly
+            button.toolTip = label
+            button.setAccessibilityLabel(label)
+            button.isBordered = false
+        }
+        smaller.keyEquivalent = "-"
+        larger.keyEquivalent = "="
+        openButton.isBordered = false
+        previewButton.keyEquivalent = " "
+        copyLink.image = NSImage(systemSymbolName: "link", accessibilityDescription: nil)
+        copyLink.imagePosition = .imageLeading
+        copyLink.isBordered = false
+        copyLink.contentTintColor = ReaderTheme.accent
         if let hit = rows.firstIndex(where: { $0.hit }) ?? rows.indices.first {
             table.selectRowIndexes(IndexSet(integer: hit), byExtendingSelection: false)
             table.scrollRowToVisible(hit)
@@ -132,20 +213,166 @@ final class RecordDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate
         updateButtons()
     }
     required init?(coder: NSCoder) { nil }
-    override func viewDidMoveToWindow() {
-        super.viewDidMoveToWindow()
-        window?.contentMinSize = NSSize(width: 560, height: 580)
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let old = window, old !== newWindow {
+            savePosition()
+            NotificationCenter.default.removeObserver(self, name: NSWindow.willCloseNotification, object: old)
+        }
+        super.viewWillMove(toWindow: newWindow)
     }
 
-    // Prefer the filename, then the URL, then a generic label. Keep internal IDs hidden.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        window?.contentMinSize = NSSize(width: 520, height: 380)
+        window?.initialFirstResponder = textScroll.isHidden ? table : editor
+        if let window {
+            NotificationCenter.default.addObserver(self, selector: #selector(savePosition),
+                name: NSWindow.willCloseNotification, object: window)
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        dirtyRect.fill()
+    }
+
+    override func layout() {
+        super.layout()
+        let w = bounds.width, h = bounds.height
+        // Align the document and both toolbars. Limit long lines on wide displays.
+        let gutter = max(20, floor((w - max(720, fontSize * 44)) / 2))
+        let margin = gutter
+        sourceIcon.frame = NSRect(x: gutter, y: h - 36, width: 19, height: 19)
+        info.frame = NSRect(x: gutter + 26, y: h - 36, width: max(0, w - 2*gutter - 298), height: 19)
+        toTop.frame = NSRect(x: gutter - 2, y: h - 40, width: max(0, w - 2*gutter - 274), height: 28)
+        controls.frame = NSRect(x: w - gutter - 270, y: h - 46, width: 270, height: 40)
+        headerLine.frame = NSRect(x: gutter, y: h - 54, width: w - 2*gutter, height: 1)
+        footerLine.frame = NSRect(x: gutter, y: 53, width: w - 2*gutter, height: 1)
+        let listHeight: CGFloat = files.isHidden ? 0 : textScroll.isHidden ? h - 120 : min(92, CGFloat(rows.count)*29 + 8)
+        files.frame = NSRect(x: gutter - 6, y: 58, width: w - 2*gutter + 12, height: listHeight)
+        let bottom = files.isHidden ? 63 : 64 + listHeight
+        let oldWidth = textScroll.frame.width
+        let anchor = !restorePending && oldWidth > 0 && oldWidth != w ? position() : nil
+        textScroll.frame = NSRect(x: 0, y: bottom, width: w, height: max(0, h - 63 - bottom))
+        if editor.textContainerInset.width != margin {
+            editor.textContainerInset = NSSize(width: margin, height: 16)
+        }
+        let width = textScroll.contentSize.width
+        if width > 0 && editor.frame.width != width { editor.setFrameSize(NSSize(width: width, height: editor.frame.height)) }
+        if width > 0, !textScroll.isHidden {
+            if restorePending {
+                restorePending = false
+                restoreReading()
+            } else if let anchor { scroll(to: anchor) }
+        }
+        smaller.frame = NSRect(x: gutter - 6, y: 13, width: 31, height: 28)
+        larger.frame = NSRect(x: gutter + 26, y: 13, width: 31, height: 28)
+        let right = w - gutter
+        openButton.frame = NSRect(x: right - 116, y: 13, width: 120, height: 28)
+        for button in [copyLink, previewButton] {
+            button.frame = NSRect(x: right - 222, y: 13, width: 100, height: 28)
+        }
+        retryButton.frame = NSRect(x: right - 318, y: 13, width: 94, height: 28)
+        let start = smaller.isHidden ? gutter : gutter + 72
+        let reserved: CGFloat = openButton.isHidden ? 0 : retryButton.isHidden ? 226 : 324
+        status.frame = NSRect(x: start, y: 18, width: max(0, right - reserved - start), height: 18)
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
+    @objc private func copyAddress() {
+        guard let url = selectedRow?.url else { return }
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        guard pasteboard.setString(url.absoluteString, forType: .string) else { return }
+        copyLink.title = "Copied"
+        feedback?.cancel()
+        feedback = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { self?.copyLink.title = "Copy link" }
+        }
+    }
+
+    // Anchor to the first visible line, not a percentage of a document whose
+    // height changes when fonts or line breaks change.
+    // During a window resize the parent can temporarily clip the document.
+    // Use the clip view's actual scroll origin, independent of that clipping.
+    private func position() -> ReadingSession.Position? {
+        guard !editor.string.isEmpty, textScroll.contentView.bounds.minY > 1,
+              let layout = editor.layoutManager, let container = editor.textContainer else { return nil }
+        let y = max(0, textScroll.contentView.bounds.minY - editor.textContainerOrigin.y)
+        let glyph = layout.glyphIndex(for: NSPoint(x: 1, y: y), in: container)
+        guard glyph < layout.numberOfGlyphs else { return nil }
+        let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        return .init(character: layout.characterIndexForGlyph(at: glyph), offset: y - line.minY)
+    }
+
+    private func scroll(to anchor: ReadingSession.Position) {
+        guard anchor.character < editor.string.utf16.count, let layout = editor.layoutManager,
+              let container = editor.textContainer else { return }
+        layout.ensureLayout(for: container)
+        let glyph = layout.glyphIndexForCharacter(at: anchor.character)
+        let line = layout.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+        editor.scroll(NSPoint(x: 0, y: max(0, line.minY + editor.textContainerOrigin.y + anchor.offset)))
+    }
+
+    @objc private func savePosition() {
+        guard let pageKey, !restorePending, !restoring else { return }
+        reading.positions[pageKey] = position()
+    }
+
+    private func restoreReading() {
+        restoring = true
+        defer { restoring = false; scrolled() }
+        let term = searchTerm
+        if currentPage != nil || selectedLink == nil { searchTerm = "" }
+        if !term.isEmpty, let hit = editor.string.range(of: term, options: [.caseInsensitive, .diacriticInsensitive]) {
+            let range = NSRange(hit, in: editor.string)
+            editor.setSelectedRange(range)
+            editor.scrollRangeToVisible(range)
+            editor.centerSelectionInVisibleArea(nil)
+        } else if let pageKey, let anchor = reading.positions[pageKey] {
+            scroll(to: anchor)
+        } else {
+            editor.scrollToBeginningOfDocument(nil)
+        }
+    }
+
+    @objc private func scrolled() {
+        let show = currentPage != nil && textScroll.contentView.bounds.minY > 72
+        guard toTop.isHidden == show else { return }
+        toTop.isHidden = !show
+        sourceIcon.isHidden = show
+        info.isHidden = show
+    }
+
+    @objc private func returnToTop() {
+        editor.scrollToBeginningOfDocument(nil)
+        window?.makeFirstResponder(editor)
+    }
+
+    @objc private func changeSize(_ sender: NSButton) {
+        let anchor = position()
+        let selection = editor.selectedRange()
+        fontSize = min(24, max(13, fontSize + (sender === larger ? 1 : -1)))
+        reading.fontSize = fontSize
+        renderText()
+        needsLayout = true
+        layoutSubtreeIfNeeded()
+        editor.setSelectedRange(selection)
+        if let anchor { scroll(to: anchor) } else { editor.scrollToBeginningOfDocument(nil) }
+    }
+
     private static func label(_ part: ItemPart) -> String {
         RecordLabels.partKindName(part.kind) + " · " + (part.filename ?? part.url ?? "Original")
     }
 
-    // Stage a temporary copy with the original filename and extension.
     func stagedCopy(_ row: Row) throws -> URL {
         guard let partID = row.partID else {
-            // Earlier single-file records
+
             let source = store.file(record, "original")
             guard FileManager.default.fileExists(atPath: source.path) else { throw LocalFailure("This file is not on this Mac.") }
             return try stage(source, named: record.filename ?? "Original")
@@ -172,16 +399,137 @@ final class RecordDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let row = table.selectedRow
         return (0..<rows.count).contains(row) ? rows[row] : nil
     }
-    private func updateButtons() {
-        guard let row = selectedRow else {
-            openButton.isEnabled = false; previewButton.isEnabled = false; return
-        }
-        if row.kind == "link" {
-            openButton.isEnabled = true; openButton.title = "Open link"; previewButton.isEnabled = false
-        } else {
-            openButton.isEnabled = true; openButton.title = "Open"; previewButton.isEnabled = true
-        }
+    private var selectedLink: IndexedLink? {
+        guard let row = selectedRow, row.kind == "link" else { return nil }
+        return indexedLinks.first { $0.partID == row.partID }
     }
+
+    @objc private func linkChanged(_ note: Notification) {
+        guard let file = note.object as? URL, indexedLinks.contains(where: { $0.file == file }) else { return }
+        if !files.isHidden { table.reloadData(forRowIndexes: IndexSet(integersIn: 0..<rows.count), columnIndexes: IndexSet(integer: 0)) }
+        guard selectedLink?.file == file else { return }
+        updateButtons()
+        if let error = note.userInfo?["error"] as? String { status.stringValue = error; retryButton.isEnabled = true }
+    }
+
+    @objc private func retryLink() {
+        guard let link = selectedLink else { return }
+        status.stringValue = link.loading
+        retryButton.isEnabled = false
+        Task { await LinkIndex.shared.load(link) }
+    }
+
+    private func renderText() {
+        let text = NSMutableAttributedString()
+        func add(_ value: String, size: CGFloat, weight: NSFont.Weight = .regular,
+                 color: NSColor = .labelColor, gap: CGFloat = 12, line: CGFloat = 4) {
+            guard !value.isEmpty else { return }
+            let style = NSMutableParagraphStyle()
+            style.lineSpacing = line
+            style.paragraphSpacing = gap
+            style.lineBreakMode = .byWordWrapping
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: style
+            ]
+            if text.length > 0 {
+                text.append(NSAttributedString(string: "\n", attributes: text.attributes(at: text.length - 1, effectiveRange: nil)))
+            }
+            text.append(NSAttributedString(string: value, attributes: attributes))
+        }
+        let stamp = RecordLabels.localTime(record.capturedAt)
+        if let video = currentPage?.video {
+            let sections = video.sections
+            add(sections.title, size: max(23, fontSize + 9), weight: .semibold, gap: 9, line: 2)
+            let published = video.published.map {
+                "Published " + $0.formatted(.dateTime.year().month().day().locale(Locale(identifier: "en_US")))
+            }
+            let author = video.author.isEmpty ? nil : video.author
+            add([author, video.duration, published].compactMap { $0 }.joined(separator: "    ·    "),
+                size: 13, color: .secondaryLabelColor, gap: 22)
+            if !sections.body.isEmpty {
+                let tagsOnly = sections.body.split(whereSeparator: { $0.isWhitespace }).allSatisfy { $0.hasPrefix("#") }
+                add(tagsOnly ? "Topics" : "Caption", size: 13, weight: .medium, color: ReaderTheme.accent, gap: 5)
+                add(sections.body, size: fontSize, gap: 18, line: 6)
+            }
+            if !originalText.isEmpty {
+                add("My note", size: 13, weight: .medium, color: ReaderTheme.accent, gap: 5)
+                add(originalText, size: fontSize, gap: 18)
+            }
+            add("Saved " + stamp, size: 13, color: .secondaryLabelColor)
+        } else if let page = currentPage?.article {
+            add(page.title, size: max(23, fontSize + 9), weight: .semibold, gap: 9, line: 2)
+            add([page.account, "Saved " + stamp].filter { !$0.isEmpty }.joined(separator: "    ·    "),
+                size: 13, color: .secondaryLabelColor, gap: 22)
+            if !originalText.isEmpty {
+                add("My note", size: 13, weight: .medium, color: ReaderTheme.accent, gap: 5)
+                add(originalText, size: fontSize, gap: 18)
+                add("Saved article", size: 13, weight: .medium, color: ReaderTheme.accent, gap: 6)
+            }
+            add(page.body, size: fontSize, gap: 12, line: 6)
+        } else {
+            add(RecordLabels.meta(record, store: store), size: 13, color: .secondaryLabelColor, gap: 16)
+            add(originalText, size: fontSize, line: 6)
+            if let row = selectedRow, row.kind == "link" {
+                if let link = selectedLink {
+                    add(link.entry?.issue ?? "Link saved. Load the public page to read it here.", size: 16, weight: .medium)
+                }
+                add(row.url?.absoluteString ?? row.label, size: 14, color: ReaderTheme.accent)
+            }
+        }
+        editor.textStorage?.setAttributedString(text)
+        smaller.isEnabled = fontSize > 13
+        larger.isEnabled = fontSize < 24
+    }
+
+    private func updateButtons() {
+        let row = selectedRow
+        let link = row?.kind == "link"
+        let preview = selectedLink
+        let entry = preview?.entry
+        savePosition()
+        currentPage = entry?.title == nil ? nil : entry
+        pageKey = currentPage == nil ? nil : preview?.file
+        toTop.title = currentPage?.title ?? ""
+        toTop.toolTip = currentPage?.title.map { "Back to top · " + $0 }
+        info.stringValue = preview?.label(entry) ?? RecordLabels.kindName(record, parts: manifest)
+        openButton.isHidden = row == nil
+        let symbol: String
+        if entry?.video != nil {
+            symbol = "play.rectangle"
+            openButton.title = "Open video"
+            status.stringValue = "Video details saved"
+        } else if preview?.source == .wechat {
+            symbol = "book"
+            openButton.title = "Live page"
+            status.stringValue = entry?.article.map { "Saved · " + $0.body.count.formatted() + " characters" } ?? ""
+        } else {
+            symbol = link ? "link" : "doc.text"
+            openButton.title = link ? "Open link" : "Open file"
+            status.stringValue = ""
+        }
+        sourceIcon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        status.toolTip = status.stringValue.isEmpty ? info.toolTip : status.stringValue
+        openButton.toolTip = row?.url?.absoluteString
+        openButton.image = link ? NSImage(systemSymbolName: "arrow.up.right", accessibilityDescription: nil) : nil
+        openButton.imagePosition = link ? .imageTrailing : .noImage
+        copyLink.isHidden = !link || row?.url == nil
+        copyLink.title = "Copy link"
+        copyLink.toolTip = openButton.toolTip
+        previewButton.isHidden = row == nil || link
+        previewButton.isEnabled = !previewButton.isHidden
+        retryButton.title = entry == nil ? "Load page" : "Retry"
+        retryButton.isHidden = preview == nil || currentPage != nil
+        retryButton.isEnabled = true
+        textScroll.isHidden = !link && originalText.isEmpty && row != nil
+        if textScroll.isHidden { status.stringValue = RecordLabels.localTime(record.capturedAt) }
+        smaller.isHidden = originalText.isEmpty && currentPage == nil
+        larger.isHidden = smaller.isHidden
+        renderText()
+        restorePending = true
+        scrolled()
+        needsLayout = true
+    }
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? { LibrarySelection() }
     func tableViewSelectionDidChange(_ notification: Notification) { updateButtons() }
 
     @objc private func openSelected() {
@@ -195,7 +543,6 @@ final class RecordDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate
         catch { status.stringValue = error.localizedDescription }
     }
 
-    // Quick Look uses the same temporary copy with its original filename.
     @objc private func previewSelected() {
         guard let row = selectedRow else { return }
         do {
@@ -210,9 +557,18 @@ final class RecordDetailView: NSView, NSTableViewDataSource, NSTableViewDelegate
 
     func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        let cell = NSTextField(labelWithString: (rows[row].hit ? "◆ " : "") + rows[row].label)
+        let item = rows[row]
+        var title = item.label
+        if item.kind == "link", let url = item.url {
+            if let link = indexedLinks.first(where: { $0.partID == item.partID }),
+               let cached = link.entry, let headline = cached.title {
+                title = link.label(cached) + " · " + headline
+            } else { title = url.host ?? item.label }
+        }
+        let cell = NSTextField(labelWithString: (item.hit ? "◆ " : "") + title)
+        cell.toolTip = item.label
         cell.lineBreakMode = .byTruncatingMiddle
-        if rows[row].hit { cell.textColor = .systemTeal }
+        if rows[row].hit { cell.textColor = ReaderTheme.accent }
         return cell
     }
 }

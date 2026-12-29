@@ -16,8 +16,11 @@ def exercise(verify_phone=None):
         work = Path(tmp)
         app = work / "probe"
         shared = ("BookOCR", "LocalStore", "Sync", "NativeLibrary", "NativeLegacyView")
-        mac = ("HotKey", "QuickEntry", "QuickFind", "LocalLibrary", "RecordDetail")
+        mac = ("HotKey", "QuickEntry", "QuickFind", "LocalLibrary", "RecordDetail",
+               "LinkIndex", "DouyinPage", "WeChatPage", "WeReadEngine", "WeReadService", "WeReadPanel")
+        sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
         subprocess.run(["xcrun", "swiftc", "-D", "DEBUG", "-j", "1", "-swift-version", "5", "-parse-as-library",
+                        "-I", f"{sdk}/usr/include/libxml2",
                         *(f"apple/Shared/{name}.swift" for name in shared),
                         *(f"apple/Mac/{name}.swift" for name in mac),
                         "tests/native43/RoundTrip.swift", "-o", app], check=True, cwd=ROOT)

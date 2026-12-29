@@ -1,6 +1,6 @@
 import AppKit
 
-@main struct CaptureProbe {
+struct CaptureProbe {
     @MainActor static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
         let root = URL(fileURLWithPath: CommandLine.arguments[1])
@@ -16,6 +16,15 @@ import AppKit
         precondition(!homeWindow.hidesOnDeactivate && !homeWindow.becomesKeyOnlyIfNeeded && homeWindow.level == .normal)
         let search = homeWindow.initialFirstResponder as! NSSearchField
         precondition(search.accessibilityIdentifier() == "find-query")
+        let books = timeline.subviews.first { $0.accessibilityIdentifier() == "open-weread" }!
+        for width: CGFloat in [560, 668, 734] {
+            homeWindow.setContentSize(NSSize(width: width,height: 510))
+            timeline.layoutSubtreeIfNeeded()
+            precondition(!books.isHidden && timeline.bounds.contains(books.frame))
+            for other in timeline.subviews where other !== books && !other.isHidden {
+                precondition(!books.frame.intersects(other.frame), "WeRead obscures a timeline control")
+            }
+        }
         _ = homeWindow.makeFirstResponder(search)
         var requests = 0
         timeline.onCapture = { requests += 1 }

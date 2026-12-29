@@ -356,7 +356,6 @@ final class InputPanel: NSPanel {
         editor.wantsLayer = true
         editor.layer?.cornerRadius = 14
         editor.layer?.masksToBounds = true
-        editor.layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
         contentView = editor
         initialFirstResponder = editor.input
     }
@@ -483,7 +482,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     private(set) var choosingFile = false
     private let keys = NSTextField(labelWithString: "⇧↵ New line  ·  Esc Keep draft")
     private let home = NSButton(title: "Open Jianxiang", target: nil, action: nil)
-    private let submit = NSButton(title: "Save ↵", target: nil, action: nil)
+    private let submit = ReaderAction(title: "Save ↵", target: nil, action: nil)
     private let restage = NSButton(title: "Replace…", target: nil, action: nil)
     private let remove = NSButton(title: "Remove", target: nil, action: nil)
     private let store: LocalStore
@@ -507,6 +506,8 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         input.allowsUndo = true
         input.frame = scroll.contentView.bounds
         input.isRichText = false
+        input.insertionPointColor = ReaderTheme.accent
+        input.selectedTextAttributes = [.backgroundColor: ReaderTheme.selection]
         input.font = .systemFont(ofSize: 16)
         input.string = draft.text
         input.setSelectedRange(NSRange(location: (draft.text as NSString).length, length: 0))
@@ -554,7 +555,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         add.toolTip = "Paste or drop files here. Up to 40 parts, 100 MB each."
         home.frame = NSRect(x: 110, y: 4, width: 145, height: 26)
         home.bezelStyle = .rounded
-        home.image = NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: nil)
+        home.image = NSImage(named: "MenuMark") ?? NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: nil)
         home.imagePosition = .imageLeading
         home.target = self
         home.action = #selector(goHome)
@@ -572,6 +573,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         submit.bezelStyle = .rounded
         submit.toolTip = "Return to save, Shift–Return for a new line, Esc to keep your draft and close"
         submit.setAccessibilityIdentifier("capture-save")
+        submit.isBordered = false
         addSubview(submit)
         hint.frame = NSRect(x: 10, y: 52, width: 540, height: 16)
         hint.font = .systemFont(ofSize: 11)
@@ -600,9 +602,10 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         input.scrollRangeToVisible(input.selectedRange())
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        layer?.backgroundColor = NSColor.windowBackgroundColor.cgColor
+    // Resolve the editor surface under the drawing appearance, including the first dark frame.
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        dirtyRect.fill()
     }
 
     @objc func goHome() {
@@ -684,6 +687,10 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     }
 
     // MARK: table
+    func tableView(_ tableView: NSTableView, rowViewForRow row: Int) -> NSTableRowView? {
+        LibrarySelection()
+    }
+
     func numberOfRows(in tableView: NSTableView) -> Int { draft.parts.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
         let cell = NSTextField(labelWithString: describe(draft.parts[row]))

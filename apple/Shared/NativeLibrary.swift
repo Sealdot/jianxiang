@@ -727,14 +727,31 @@ extension NativeLibrary {
 
 import SwiftUI
 
+#if os(macOS)
+enum ReaderTheme {
+    // Standalone native test runners do not contain an asset catalog.
+    static let accent = NSColor(named: "AccentColor") ?? NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 117/255, green: 215/255, blue: 184/255, alpha: 1)
+            : NSColor(srgbRed: 20/255, green: 103/255, blue: 84/255, alpha: 1)
+    }
+    static var tint: Color { Color(nsColor: accent) }
+    static var selection: NSColor { accent.withAlphaComponent(0.17) }
+}
+#endif
+
 struct TimelineBadge: View {
     let kind: TimelineKind
     @Environment(\.colorScheme) private var scheme
     private var ink: Color {
+        #if os(macOS)
+        return kind == .pending ? .secondary : ReaderTheme.tint
+        #else
         if kind == .pending {
             return scheme == .dark ? Color(red: 1, green: 0.81, blue: 0.55) : Color(red: 0.49, green: 0.26, blue: 0.05)
         }
         return scheme == .dark ? Color(red: 0.57, green: 0.92, blue: 0.86) : Color(red: 0.03, green: 0.36, blue: 0.32)
+        #endif
     }
     var body: some View {
         HStack(spacing: 4) {
@@ -761,6 +778,9 @@ struct TimelineInspector: View {
     @State private var submitting = false
     @State private var refreshing = false
     @State private var showMore = false
+    #if os(macOS)
+    @State private var detailsOpen = false
+    #endif
     @State private var paired = false
 
     private enum UndoEdit {
@@ -768,34 +788,57 @@ struct TimelineInspector: View {
         case link(TimelineLink, String?)
     }
 
+    #if os(macOS)
+    var body: some View {
+        HStack(spacing: 16) {
+            if let fact {
+                categoryMenu(fact)
+                    .help(state.manual == nil ? fact.reason : "Chosen by you")
+                let count = state.resolved(nearby).count
+                let problem = !issue.isEmpty || conflict != nil
+                if count > 0 || problem || (paired && state.dirty) {
+                    Button {
+                        detailsOpen.toggle()
+                    } label: {
+                        Label(problem ? "Review" : count == 0 ? "Sync" : "Links (\(count))",
+                              systemImage: problem ? "exclamationmark.circle" : count == 0 ? "arrow.triangle.2.circlepath" : "link")
+                            .foregroundStyle(problem ? Color.red : ReaderTheme.tint)
+                    }.buttonStyle(.plain)
+                    .popover(isPresented: $detailsOpen) {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 12) {
+                                relatedAndSync
+                            }.padding(16)
+                        }.frame(width: 360, height: min(360, 136 + CGFloat(count) * 65))
+                    }
+                }
+                Button {
+                    var edit = state
+                    edit.starred.toggle()
+                    persist(edit)
+                } label: {
+                    Image(systemName: state.starred ? "star.fill" : "star")
+                        .foregroundStyle(state.starred ? Color.orange : Color.secondary)
+                        .font(.system(size: 17)).frame(width: 24, height: 26)
+                }.buttonStyle(.plain).disabled(submitting)
+                    .accessibilityLabel(state.starred ? "Unstar on this device" : "Star on this device")
+                    .help(state.starred ? "Unstar" : "Star")
+            } else if !issue.isEmpty {
+                Text(issue).font(.caption).lineLimit(1).help(issue)
+            }
+        }
+        .tint(ReaderTheme.tint)
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .task(id: record.id) { await load() }
+    }
+    #else
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let fact {
                 summary(fact)
                 categoryMenu(fact)
-                let links = state.resolved(nearby)
-                if !links.isEmpty {
-                    Divider()
-                    ForEach(Array(links.prefix(showMore ? links.count : 3)), id: \.key) { item in
-                        relatedRow(item)
-                    }
-                    if links.count > 3 {
-                        Button(showMore ? "Show less" : "Show all \(links.count)") { showMore.toggle() }
-                            .buttonStyle(.plain).foregroundStyle(.teal)
-                    }
-                }
             }
-            if !issue.isEmpty { Text(issue).font(.caption).foregroundStyle(.secondary) }
-            if let conflict {
-                Text("Library changes · " + conflict.category.label).font(.callout)
-                HStack {
-                    Button("Use library version") { resolve(with: conflict, overwrite: false) }
-                    Button("Keep my changes") { resolve(with: conflict, overwrite: true) }
-                }.disabled(submitting)
-            } else if paired && state.dirty && !submitting && !refreshing {
-                Button("Sync my changes") { Task { await reconcile() } }
-                    .font(.caption)
-            }
+            relatedAndSync
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .tint(.teal)
@@ -823,6 +866,35 @@ struct TimelineInspector: View {
         }
     }
 
+    #endif
+
+    @ViewBuilder private var relatedAndSync: some View {
+        if fact != nil {
+            let links = state.resolved(nearby)
+            if !links.isEmpty {
+                Divider()
+                ForEach(Array(links.prefix(showMore ? links.count : 3)), id: \.key) { item in
+                    relatedRow(item)
+                }
+                if links.count > 3 {
+                    Button(showMore ? "Show less" : "Show all \(links.count)") { showMore.toggle() }
+                        .buttonStyle(.plain).foregroundStyle(relatedTint)
+                }
+            }
+        }
+        if !issue.isEmpty { Text(issue).font(.caption).foregroundStyle(.secondary) }
+        if let conflict {
+            Text("Library changes · " + conflict.category.label).font(.callout)
+            HStack {
+                Button("Use library version") { resolve(with: conflict, overwrite: false) }
+                Button("Keep my changes") { resolve(with: conflict, overwrite: true) }
+            }.disabled(submitting)
+        } else if paired && state.dirty && !submitting && !refreshing {
+            Button("Sync my changes") { Task { await reconcile() } }
+                .font(.caption)
+        }
+    }
+
     private func categoryMenu(_ fact: TimelineFact) -> some View {
         HStack(spacing: 12) {
             Menu {
@@ -834,14 +906,31 @@ struct TimelineInspector: View {
                     Button("Restore automatic sorting") { changeCategory(nil) }
                 }
             } label: {
+                #if os(macOS)
+                Text(state.category(fact).label).font(.system(size: 13, weight: .medium))
+                #else
                 HStack(spacing: 5) {
                     TimelineBadge(kind: state.category(fact))
                     Image(systemName: "chevron.down").font(.caption2)
                 }
-            }.fixedSize().accessibilityIdentifier("timeline-category")
+                #endif
+            }
+            #if os(macOS)
+            .menuStyle(.borderlessButton).foregroundStyle(ReaderTheme.tint)
+            .accessibilityLabel("Category, " + state.category(fact).label)
+            #endif
+            .fixedSize().accessibilityIdentifier("timeline-category")
             if undo != nil { Button("Undo") { restore() }.buttonStyle(.borderless) }
             if submitting { ProgressView().controlSize(.small) }
         }.disabled(submitting || conflict != nil)
+    }
+
+    private var relatedTint: Color {
+        #if os(macOS)
+        ReaderTheme.tint
+        #else
+        .teal
+        #endif
     }
 
     private func relatedRow(_ link: TimelineLink) -> some View {
@@ -850,7 +939,7 @@ struct TimelineInspector: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(reason(link), systemImage: link.relation == "suggested" ? "questionmark.circle" : "link")
                         .font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    Text(link.title).font(.callout).foregroundStyle(.teal).lineLimit(2)
+                    Text(link.title).font(.callout).foregroundStyle(relatedTint).lineLimit(2)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain)
             if link.relation == "suggested" {
