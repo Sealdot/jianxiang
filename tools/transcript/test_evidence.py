@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evidence import MAX_CHARS, MAX_WINDOW, Transcript, request
+import blind
 
 
 def speech(*lines):
@@ -206,6 +207,87 @@ class Retrieval(unittest.TestCase):
                     words = src.resolve(p)["words"]
                     self.assertEqual(p["quote"], words[p["lo"]:p["hi"]])
             self.assertEqual(len(src.find("超过76%")),1)
+
+
+class Review(unittest.TestCase):
+    def setUp(self):
+        self.data = dict(speech=speech("第一步折好一条横线。第二步轻轻按压纸角。第三步翻转整个纸张。"),
+                         scope="shelf/1", source={"title":"折纸 [示范]","url":"https://example.org/v/1"},
+                         personal="secret", conclusion="made up")
+        self.card = request(dict(self.data, action="preview"))
+        self.row = dict(self.data, action="quote", parts=self.card["visible"][0]["parts"])
+
+    def test_visible_and_folded(self):
+        self.assertEqual([len(self.card[k]) for k in ("visible","folded")], [2, 1])
+        self.assertEqual(request(self.row)["start"], 0)
+        result = request(dict(self.row, selection=[0, 3]))["markdown"]
+        self.assertEqual(result, "> 第一步\n\n— [折纸 \\[示范\\]](<https://example.org/v/1>) · 00:00 (transcript block)")
+
+    def test_search_even_when_weak(self):
+        data = dict(self.data, speech=speech("呃，那个礼物后来交给他了但是有些"))
+        result = request(dict(data, action="preview", query="礼物"))
+        self.assertEqual((result["state"],result["visible"],result["folded"]), ("insufficient",[],[]))
+        selected = result["hits"][0]["matches"][0]
+        self.assertTrue(request(dict(data,action="quote",parts=selected))["markdown"].startswith("> 礼物\n"))
+
+    def test_validate_before_copy(self):
+        for fields in (dict(scope="shelf/2"), dict(speech=speech("其他内容")),
+                       dict(source={"title":"other", "url":"https://example.org/v/1"}),
+                       dict(source={"title":"other", "url":"file:///etc"}),
+                       dict(selection=[0,0]),dict(selection=[0,500]),dict(selection=[True,2]),
+                       dict(parts=self.row["parts"]*2),dict(parts=[])):
+            with self.assertRaises(ValueError):
+                request(dict(self.row,**fields))
+        self.row["parts"][0]["quote"] = "forged"
+        with self.assertRaises(ValueError):
+            request(self.row)
+
+    def test_cross_block_time_and_utf16(self):
+        data = dict(self.data, speech=speech("画个小","🌊浪花再折叠。"))
+        spans = request(dict(data,action="preview",query="小🌊浪花"))["hits"][0]["matches"][0]
+        result = request(dict(data,action="quote",parts=spans,selection=[1,3]))
+        self.assertEqual((result["block"],result["start"],result["utf16"]), (1,5,[0,3]))
+        self.assertTrue(result["markdown"].startswith("> 🌊浪\n"))
+        self.assertIn("00:05",result["markdown"])
+
+
+class MaskedTrial(unittest.TestCase):
+    def setUp(self):
+        rows = [dict(id=f"internal-{i}", group=blind.GROUPS[min(4, i//5)],
+                     gap=sorted(blind.GAPS)[i%4], speech=speech(f"纸样编号{i}。第一步折好一条横线。"),
+                     question="先折哪一条线？", required="横线", forbidden="竖线", anchor="折好一条横线",
+                     old=[] if i == 0 else ["旧摘录"]) for i in range(30)]
+        self.data = dict(excluded=[f"example-{i}" for i in range(5)],rows=rows)
+
+    def test_masking_and_reveal(self):
+        files = blind.prepare(self.data)
+        self.assertNotIn("internal-",json.dumps(files["cards"]))
+        self.assertNotIn("required", json.dumps(files["cards"]))
+        self.assertNotIn("order", json.dumps(files["reference"]))
+        self.assertEqual(sum([] in r["sides"] for r in files["cards"]["rows"]),1)
+        sheet = dict(batch=files["cards"]["batch"],rows=[])
+        for row in files["cards"]["rows"]:
+            sheet["rows"].append(dict(item=row["item"],valid=[True,False],severe=[False,True],prefer="right"))
+        result = blind.reveal(files["key"],sheet)
+        for side, decoded in zip(files["key"]["order"],result["blind"]):
+            self.assertEqual(decoded,[2,1,1,1] if side == 0 else [1,2,2,2])
+        self.assertEqual(result["checks"],[0]*4)
+        self.assertEqual(result["recall"],[[0,0]]*10)
+        with self.assertRaises(ValueError):
+            blind.reveal(files["key"],dict(sheet,batch="different"))
+        sheet["rows"][-1]["severe"][1] = None
+        with self.assertRaises(ValueError):
+            blind.reveal(files["key"],sheet)
+
+    def test_prevent_ineligible_replacement(self):
+        for change in (dict(id="example-4"),dict(id="internal-2"),dict(required=""),
+                       dict(anchor="not in transcript"),dict(group="weak"),dict(speech=self.data["rows"][5]["speech"])):
+            with self.assertRaises(ValueError):
+                blind.prepare(dict(self.data,rows=[dict(self.data["rows"][0],**change)]+self.data["rows"][1:]))
+        with self.assertRaises(ValueError):
+            blind.prepare(dict(self.data,rows=self.data["rows"][:-1]))
+        with self.assertRaises(ValueError):
+            blind.prepare(dict(self.data,rows=[dict(r,gap="fragment") for r in self.data["rows"]]))
 
 
 class OfflineIO(unittest.TestCase):

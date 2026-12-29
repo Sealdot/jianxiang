@@ -7,6 +7,7 @@ import sys
 import unicodedata
 from collections import Counter, defaultdict
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 
 # Public offsets refer to the *unchanged* input words, not to normalized text.
@@ -336,9 +337,63 @@ class Transcript:
         return hits
 
 
+def _markdown(value):
+    return re.sub(r"([\\\x60*_\[\]!<>|#^~$=])", r"\\\1", value)
+
+
+def _review(data):
+    """Tie review references to the source, record, current text and timing."""
+    scope, source = data.get("scope"), data.get("source")
+    _require(isinstance(scope, str) and scope.strip() and len(scope) <= 512)
+    _require(isinstance(source, dict))
+    title, url = source.get("title"), source.get("url")
+    _require(isinstance(title, str) and title.strip() and len(title) <= 500)
+    _require(isinstance(url, str) and 0 < len(url) <= 2048 and url.startswith("https://"))
+    _require(not re.search(r'[\s<>"\\\x00-\x1f\x7f]', url))
+    link = urlsplit(url)
+    _require(link.hostname and link.username is None and link.password is None)
+    scope_key = hashlib.sha256(_json(["review-v1", scope, title, url]).encode()).hexdigest()
+    src = Transcript(data.get("speech"), scope=scope_key, ms=data.get("ms"))
+    if data["action"] == "preview":
+        result = src.select(3)
+        shown = result["items"]
+        return dict(state=result["state"], visible=shown[:2], folded=shown[2:],
+                    hits=src.find(data["query"]) if "query" in data else [])
+    refs = data.get("parts")
+    _require(isinstance(refs, list) and 1 <= len(refs) <= MAX_WINDOW)
+    # Resolve against the supplied current source, never quote caller-provided text.
+    parts = [src.resolve(p) for p in refs]
+    for a, b in zip(parts, parts[1:]):
+        _require(a["block"] + 1 == b["block"] and a["hi"] == len(a["words"]) and
+                 b["lo"] == 0 and b["start"] - a["start"] <= MAX_GAP)
+    text = "".join(p["quote"] for p in parts)
+    _require(text.strip() and len(text) <= MAX_WINDOW)
+    # An optional subrange is relative to the resolved passage, in code points.
+    bounds = data.get("selection", [0, len(text)])
+    _require(isinstance(bounds, list) and len(bounds) == 2 and all(type(v) is int for v in bounds))
+    start, end = bounds
+    _require(0 <= start < end <= len(text) and text[start:end].strip())
+    offset = start
+    for part in parts:
+        if offset < len(part["quote"]):
+            break
+        offset -= len(part["quote"])
+    seconds = part["start"]
+    minute, second = divmod(seconds, 60)
+    stamp = f"{minute:02}:{second:02}"
+    quote = "\n".join("> " + _markdown(line) for line in text[start:end].splitlines())
+    name = _markdown(" ".join(title.splitlines()))
+    md = f"{quote}\n\n— [{name}](<{url}>) · {stamp} (transcript block)"
+    return dict(markdown=md, block=part["block"], start=seconds, words=part["words"],
+                utf16=[_utf16(part["words"][:part["lo"] + offset]),
+                       _utf16(part["quote"][offset:offset + end - start])])
+
+
 def request(data):
     """One request; no file arguments, background tasks, or external services."""
     _require(isinstance(data, dict))
+    if data.get("action") in ("preview", "quote"):
+        return _review(data)
     src = Transcript(data.get("speech"), scope=data.get("scope", ""), ms=data.get("ms"))
     action = data.get("action", "select")
     if action == "select":
