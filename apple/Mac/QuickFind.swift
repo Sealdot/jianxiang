@@ -248,8 +248,29 @@ enum LocalSearch {
     }
 }
 
+extension SearchHit {
+    // A short leading context keeps the actual match visible at the minimum window width.
+    // Full evidence remains available to the reader and to accessibility tools.
+    func preview(matching term: String) -> AttributedString {
+        let text = evidence == ["Recent"] ? caption : evidence.joined(separator: " · ")
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        guard !term.isEmpty, let match = text.range(of: term, options: options) else {
+            return AttributedString(text)
+        }
+        let start = text.index(match.lowerBound, offsetBy: -9, limitedBy: text.startIndex) ?? text.startIndex
+        var output = AttributedString((start == text.startIndex ? "" : "…") + text[start...])
+        if let range = output.range(of: term, options: options) {
+            output[range].backgroundColor = ReaderTheme.tint.opacity(0.22)
+            output[range].foregroundColor = .primary
+            output[range].inlinePresentationIntent = .stronglyEmphasized
+        }
+        return output
+    }
+}
+
 private struct TimelineRow: View {
     let hit: SearchHit
+    let term: String
     var body: some View {
         HStack(spacing: 18) {
             VStack(alignment: .leading, spacing: 5) {
@@ -258,8 +279,9 @@ private struct TimelineRow: View {
             }.foregroundStyle(.secondary).frame(width: 122, alignment: .leading)
             VStack(alignment: .leading, spacing: 5) {
                 Text(hit.summary).font(.system(size: 15, weight: .medium)).lineLimit(1)
-                Text(hit.evidence == ["Recent"] ? hit.caption : hit.evidence.joined(separator: " · "))
-                    .font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text(hit.preview(matching: term))
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(term.isEmpty ? 1 : 2)
+                    .help(hit.evidence == ["Recent"] ? hit.caption : hit.evidence.joined(separator: " · "))
             }.frame(maxWidth: .infinity, alignment: .leading)
             if hit.starred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("Starred") }
             if let kind = hit.category { TimelineBadge(kind: kind).fixedSize() }
@@ -387,7 +409,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         super.init(frame: NSRect(x: 0, y: 0, width: 734, height: 558))
 
         query.focusRingType = .none
-        query.placeholderString = "Search notes, books, videos and files"
+        query.placeholderString = "Search notes, books and links"
         query.delegate = self
         query.setAccessibilityIdentifier("find-query")
         addSubview(query)
@@ -467,6 +489,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         openButton.bezelStyle = .rounded
         openButton.isBordered = false
         openButton.target = self; openButton.action = #selector(openSelection)
+        openButton.toolTip = "Double-click a result or press Return to open"
         openButton.keyEquivalent = "\r"
         openButton.setAccessibilityIdentifier("find-open")
         addSubview(openButton)
@@ -500,6 +523,16 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         detailWindow = nil
     }
 
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.textBackgroundColor.setFill()
+        dirtyRect.fill()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func layout() {
         super.layout()
         let width = bounds.width, top = bounds.height - 42
@@ -520,10 +553,10 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         reset.frame = NSRect(x: width - 111, y: bottom - 31, width: 96, height: 28)
         scroll.frame = NSRect(x: 10,y: 50,width: width - 20,height: max(0,bottom - 56 - (receipt.isHidden ? 0 : 38)))
         startCapture.frame = NSRect(x: 14, y: 12, width: 130, height: 28)
-        showReading.frame = NSRect(x: 144, y: 12, width: 106, height: 28)
+        showReading.frame = NSRect(x: 150, y: 12, width: 106, height: 28)
         openButton.frame = NSRect(x: width - 98, y: 12, width: 82, height: 28)
         archive.frame = NSRect(x: width - 212, y: 12, width: 112, height: 28)
-        let statusLeft: CGFloat = showReading.isHidden ? 152 : 258
+        let statusLeft: CGFloat = showReading.isHidden ? 152 : 264
         let statusRight = (archive.isHidden ? openButton : archive).frame.minX - 8
         status.frame = NSRect(x: statusLeft, y: 17, width: max(0, statusRight - statusLeft), height: 18)
     }
@@ -678,7 +711,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 self.status.stringValue = rows.isEmpty
                     ? (snapshot.isEmpty && !onlyStars && !onlyPending && type.isEmpty && collection.isEmpty && day == nil ?
                        "Capture your first thought from the menu bar" : "No matching records")
-                    : "\(rows.count) on this Mac · Double-click or press Return to open"
+                    : "\(rows.count) on this Mac"
             } catch {
                 if !Task.isCancelled {
                     self?.reloadRows([])
@@ -706,8 +739,8 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 }
                 self.reloadRows(self.results + extras)
                 self.status.stringValue = uncovered.isEmpty
-                    ? "\(self.results.count) on this Mac · All server matches available"
-                    : "\(self.results.count - uncovered.count) local · \(uncovered.count) additional matches from the server"
+                    ? "\(self.results.count) local · Server checked"
+                    : "\(self.results.count - uncovered.count) local · \(uncovered.count) remote"
             } catch {
                 if !Task.isCancelled {
                     self.status.stringValue = "\(self.results.count) local · Remote search failed: " + error.localizedDescription
@@ -722,7 +755,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
     func numberOfRows(in tableView: NSTableView) -> Int { results.count }
     func tableView(_ tableView: NSTableView, viewFor column: NSTableColumn?, row: Int) -> NSView? {
-        NSHostingView(rootView: TimelineRow(hit: results[row]))
+        NSHostingView(rootView: TimelineRow(hit: results[row], term: query.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)))
     }
 
     private func reloadRows(_ incoming: [SearchHit]) {

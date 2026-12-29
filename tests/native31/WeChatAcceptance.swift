@@ -188,6 +188,9 @@ enum WeChatAcceptance {
         let legacy = try store.link(url,source:"test")
         await index.load(IndexedLink.links(store,legacy)[0]) { .init(url: $0.url, article: page) }
         try expect(try LocalSearch.search(store,query:needle).count == 3, "legacy, mixed and plain records")
+        let articleHit = SearchHit(id: row.id, kind: "link", source: "test", capturedAt: "",
+            summary: "Tides", evidence: ["Saved article · " + String(repeating: "沿河岸", count: 12) + "低潮时分"])
+        try expect(String(articleHit.preview(matching: "低潮").characters.prefix(12)).contains("低潮"), "narrow row keeps match")
         let other = try store.link(URL(string:"https://example.org/")!,source:"test")
         try expect(IndexedLink.links(store,other).isEmpty, "other sites untouched")
         print("WECHAT_OK", checks, hit.summary, page.account, page.body.count)
