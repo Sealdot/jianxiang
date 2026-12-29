@@ -59,11 +59,11 @@ struct IndexedLink {
     return cached
   }
 
-  var loading: String { source == .douyin ? "Reading Douyin details…" : "Reading WeChat article…" }
+  var loading: String { source == .douyin ? jxText("Reading Douyin details…") : jxText("Reading WeChat article…") }
 
   func label(_ cached: Entry?) -> String {
-    if source == .wechat { return "WeChat article" }
-    return cached?.video == nil ? "Douyin link" : "Douyin video"
+    if source == .wechat { return jxText("WeChat article") }
+    return cached?.video == nil ? jxText("Douyin link") : jxText("Douyin video")
   }
 
   func title(_ original: String, _ cached: Entry?, _ record: LocalRecord, _ parts: [ItemPart])
@@ -78,15 +78,15 @@ struct IndexedLink {
         || (original.hasSuffix("…") && url.absoluteString.hasPrefix(original.dropLast()))
         || (source == .wechat && original.hasPrefix("https://mp.weixin.qq.com/"))
     else { return original }
-    return cached?.title ?? (source == .wechat ? "WeChat article" : "Douyin link")
+    return cached?.title ?? (source == .wechat ? jxText("WeChat article") : jxText("Douyin link"))
   }
 
   func caption(_ cached: Entry?) -> String {
     if let video = cached?.video {
       let text = video.caption
-      return text.isEmpty ? "Douyin video" : text
+      return text.isEmpty ? jxText("Douyin video") : text
     }
-    return cached?.article?.caption ?? cached?.issue ?? "Link saved on this Mac"
+    return cached?.article?.caption ?? cached?.issue.map { jxText($0) } ?? jxText("Link saved on this Mac")
   }
 
   static func fetch(_ link: Self) async throws -> Entry {

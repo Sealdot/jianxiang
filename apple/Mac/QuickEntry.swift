@@ -118,7 +118,7 @@ struct CaptureDraft: Codable {
         let file = json(store)
         if FileManager.default.fileExists(atPath: file.path) {
             guard let data = try? Data(contentsOf: file) else {
-                draft.recoveryError = "Cannot read the draft. Restore file access and try again."
+                draft.recoveryError = jxText("Cannot read the draft. Restore file access and try again.")
                 return draft
             }
             if let decoded = try? JSONDecoder().decode(CaptureDraft.self, from: data) {
@@ -134,9 +134,9 @@ struct CaptureDraft: Codable {
                         try fm.moveItem(at: dir(store), to: kept.appendingPathComponent("originals"))
                     }
                     try fm.removeItem(at: file)
-                    warnings.append("The damaged draft and staged files are available in " + kept.lastPathComponent)
+                    warnings.append(jxText("The damaged draft and staged files are available in ") + kept.lastPathComponent)
                 } catch {
-                    draft.recoveryError = "Cannot preserve the entire draft. Restore file access and try again."
+                    draft.recoveryError = jxText("Cannot preserve the entire draft. Restore file access and try again.")
                     return draft
                 }
             }
@@ -145,7 +145,7 @@ struct CaptureDraft: Codable {
         }
         if UUID(uuidString: draft.id) == nil {
             draft.id = UUID().uuidString.lowercased()
-            warnings.append("The draft ID was damaged. Jianxiang assigned a new one.")
+            warnings.append(jxText("The draft ID was damaged. Jianxiang assigned a new one."))
         }
         if let partID = draft.textPartID, UUID(uuidString: partID) == nil { draft.textPartID = nil }
         // Only a matching kind, manifest, text and file bytes prove this draft was saved.
@@ -155,17 +155,17 @@ struct CaptureDraft: Codable {
                 clear(store)
                 return fresh(store)
             }
-            warnings.append("Another record uses this ID. Your draft is safe. Review it and try again.")
+            warnings.append(jxText("Another record uses this ID. Your draft is safe. Review it and try again."))
         }
         // Keep every part and flag problems individually.
         for part in draft.parts where part.url == nil {
             if UUID(uuidString: part.id) == nil {
-                warnings.append("Damaged part ID: " + (part.filename ?? part.id))
+                warnings.append(jxText("Damaged part ID: ") + (part.filename ?? part.id))
             } else if !FileManager.default.fileExists(atPath: staged(store, part).path) {
-                warnings.append("Missing file: " + (part.filename ?? part.id))
+                warnings.append(jxText("Missing file: ") + (part.filename ?? part.id))
             } else if let digest = part.digest,
                       (try? store.checksum(staged(store, part))) != digest {
-                warnings.append("File changed: " + (part.filename ?? part.id))
+                warnings.append(jxText("File changed: ") + (part.filename ?? part.id))
             }
         }
         draft.warnings = warnings
@@ -183,7 +183,7 @@ struct CaptureDraft: Codable {
         }
         guard let quick = try? JSONDecoder().decode(QuickDraft.self, from: data),
               UUID(uuidString: quick.id) != nil else {
-            warnings.append("Could not read the previous draft. The file is intact: " + QuickDraft.name)
+            warnings.append(jxText("Could not read the previous draft. The file is intact: ") + QuickDraft.name)
             return nil
         }
         var draft = CaptureDraft(id: quick.id, text: quick.text, textPartID: nil, parts: [])
@@ -191,8 +191,8 @@ struct CaptureDraft: Codable {
         do {
             try draft.persist(store)
             try draft.markMigration(store)
-            warnings.append("Restored the previous draft and kept its original file.")
-        } catch { warnings.append("The previous draft is available. Save it locally to continue. Its original file is intact.") }
+            warnings.append(jxText("Restored the previous draft and kept its original file."))
+        } catch { warnings.append(jxText("The previous draft is available. Save it locally to continue. Its original file is intact.")) }
         return draft
     }
     func markMigration(_ store: LocalStore) throws {
@@ -336,7 +336,7 @@ final class InputPanel: NSPanel {
     init() {
         super.init(contentRect: NSRect(x: 0, y: 0, width: 560, height: 138),
                    styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        title = "Jianxiang"
+        title = jxText("Jianxiang")
         isFloatingPanel = true
         level = .floating
         isReleasedWhenClosed = false
@@ -460,7 +460,7 @@ final class CaptureTextView: NSTextView {
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
         if string.isEmpty && !hasMarkedText() {
-            ("Capture a thought…" as NSString).draw(at: NSPoint(x: 15, y: 13),
+            (jxText("Capture a thought…") as NSString).draw(at: NSPoint(x: 15, y: 13),
                 withAttributes: [.foregroundColor: NSColor.placeholderTextColor, .font: font ?? NSFont.systemFont(ofSize: 16)])
         }
     }
@@ -476,15 +476,15 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     private let hint = NSTextField(labelWithString: "")
     private let table = NSTableView()
     private let scroll = NSScrollView()
-    private let copyButton = NSButton(title: "Save as new", target: nil, action: nil)
+    private let copyButton = NSButton(title: jxText("Save as new"), target: nil, action: nil)
     private var attachmentControls: [NSView] = []
     var onHome: (() -> Void)?
     private(set) var choosingFile = false
-    private let keys = NSTextField(labelWithString: "⇧↵ New line  ·  Esc Keep draft")
-    private let home = NSButton(title: "Open Jianxiang", target: nil, action: nil)
-    private let submit = ReaderAction(title: "Save ↵", target: nil, action: nil)
-    private let restage = NSButton(title: "Replace…", target: nil, action: nil)
-    private let remove = NSButton(title: "Remove", target: nil, action: nil)
+    private let keys = NSTextField(labelWithString: jxText("⇧↵ New line  ·  Esc Keep draft"))
+    private let home = NSButton(title: jxText("Open Jianxiang"), target: nil, action: nil)
+    private let submit = ReaderAction(title: jxText("Save ↵"), target: nil, action: nil)
+    private let restage = NSButton(title: jxText("Replace…"), target: nil, action: nil)
+    private let remove = NSButton(title: jxText("Remove"), target: nil, action: nil)
     private let store: LocalStore
     private var draft: CaptureDraft
     private let saved: (LocalRecord) -> Void
@@ -512,7 +512,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         input.string = draft.text
         input.setSelectedRange(NSRange(location: (draft.text as NSString).length, length: 0))
         input.delegate = self
-        input.setAccessibilityLabel("Capture text")
+        input.setAccessibilityLabel(jxText("Capture text"))
         input.setAccessibilityIdentifier("capture-input")
         input.isAutomaticQuoteSubstitutionEnabled = false
         scroll.documentView = input
@@ -535,7 +535,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         clip.drawsBackground = false
         addSubview(clip)
 
-        let add = NSButton(title: "Attach…", target: nil, action: nil)
+        let add = NSButton(title: jxText("Attach…"), target: nil, action: nil)
         add.target = self; add.action = #selector(chooseFiles)
         add.frame = NSRect(x: 10, y: 4, width: 96, height: 26)
         add.bezelStyle = .rounded
@@ -552,14 +552,14 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         remove.setAccessibilityIdentifier("capture-remove")
         addSubview(remove)
         attachmentControls = [clip, restage, remove]
-        add.toolTip = "Paste or drop files here. Up to 40 parts, 100 MB each."
+        add.toolTip = jxText("Paste or drop files here. Up to 40 parts, 100 MB each.")
         home.frame = NSRect(x: 110, y: 4, width: 145, height: 26)
         home.bezelStyle = .rounded
         home.image = NSImage(named: "MenuMark") ?? NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: nil)
         home.imagePosition = .imageLeading
         home.target = self
         home.action = #selector(goHome)
-        home.toolTip = "Keep draft and open timeline  ⌘F"
+        home.toolTip = jxText("Keep draft and open timeline  ⌘F")
         home.setAccessibilityIdentifier("capture-home")
         addSubview(home)
         keys.frame = NSRect(x: 297, y: 8, width: 176, height: 18)
@@ -571,7 +571,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         submit.action = #selector(saveSelection)
         submit.frame = NSRect(x: 480, y: 4, width: 74, height: 26)
         submit.bezelStyle = .rounded
-        submit.toolTip = "Return to save, Shift–Return for a new line, Esc to keep your draft and close"
+        submit.toolTip = jxText("Return to save, Shift–Return for a new line, Esc to keep your draft and close")
         submit.setAccessibilityIdentifier("capture-save")
         submit.isBordered = false
         addSubview(submit)
@@ -676,12 +676,12 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
     }
 
     private func describe(_ part: CaptureDraft.DraftPart) -> String {
-        let kind = ["link": "Link", "image": "Image", "pdf": "PDF", "file": "File"][part.kind] ?? part.kind
+        let kind = ["link": jxText("Link"), "image": jxText("Image"), "pdf": "PDF", "file": jxText("File")][part.kind] ?? part.kind
         let name = part.filename ?? part.url ?? part.id
         guard part.url == nil else { return kind + " · " + name }
-        if UUID(uuidString: part.id) == nil { return "⚠ Invalid part ID · " + name }
+        if UUID(uuidString: part.id) == nil { return jxText("⚠ Invalid part ID · ") + name }
         if !FileManager.default.fileExists(atPath: CaptureDraft.staged(store, part).path) {
-            return "⚠ Missing file · " + name
+            return jxText("⚠ Missing file · ") + name
         }
         return kind + " · " + name
     }
@@ -709,7 +709,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.prompt = "Add to draft"
+        panel.prompt = jxText("Add to draft")
         guard panel.runModal() == .OK else { return }
         attachMany(panel.urls)
     }
@@ -726,11 +726,11 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         }
         guard table.selectedRow >= 0, table.selectedRow < draft.parts.count else { return }
         let part = draft.parts[table.selectedRow]
-        guard part.url == nil else { fail("Links do not require a replacement file."); return }
+        guard part.url == nil else { fail(jxText("Links do not require a replacement file.")); return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.canChooseDirectories = false
-        panel.prompt = "Replace file"
+        panel.prompt = jxText("Replace file")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         _ = restagePart(part, from: url)
     }
@@ -761,7 +761,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         do {
             let size = (try url.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
             guard size <= CaptureDraft.byteLimit else {
-                throw LocalFailure("“\(url.lastPathComponent)” exceeds 100 MB. Compress or split the file.")
+                throw LocalFailure(jxText("“%1$@” exceeds 100 MB. Compress or split the file.", url.lastPathComponent))
             }
             guard let index = draft.parts.firstIndex(where: { $0.id == part.id }) else { return false }
             var fixed = part
@@ -791,7 +791,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         let resolved = source.resolvingSymlinksInPath()
         let facts = try resolved.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard facts.isRegularFile == true, (1...CaptureDraft.byteLimit).contains(facts.fileSize ?? 0),
-              UUID(uuidString: part.id) != nil else { throw LocalFailure("The file is unreadable, empty or larger than 100 MB.") }
+              UUID(uuidString: part.id) != nil else { throw LocalFailure(jxText("The file is unreadable, empty or larger than 100 MB.")) }
         let directory = CaptureDraft.dir(store)
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
         let temp = directory.appendingPathComponent(".incoming-" + UUID().uuidString)
@@ -799,14 +799,14 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         try fm.copyItem(at: resolved, to: temp)
         let digest = try store.checksum(temp)
         guard Darwin.rename(temp.path, CaptureDraft.staged(store, part).path) == 0 else {
-            throw LocalFailure("Could not add the file. You can still recover the draft.")
+            throw LocalFailure(jxText("Could not add the file. You can still recover the draft."))
         }
         return digest
     }
 
     private func append(_ part: CaptureDraft.DraftPart) -> Bool {
         guard draft.parts.count < CaptureDraft.partLimit else {
-            fail("Split this record into two. Each record can hold up to \(CaptureDraft.partLimit) parts.")
+            fail(jxText("Split this record into two. Each record can hold up to %1$@ parts.", CaptureDraft.partLimit))
             return false
         }
         draft.parts.append(part)
@@ -826,13 +826,13 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         do {
             let size = (try url.resourceValues(forKeys: [.fileSizeKey])).fileSize ?? 0
             guard size <= CaptureDraft.byteLimit else {
-                throw LocalFailure("This file exceeds 100 MB. Compress or split it.")
+                throw LocalFailure(jxText("This file exceeds 100 MB. Compress or split it."))
             }
             let type = CapturePlanner.kind(of: url)
             var part = CaptureDraft.DraftPart(id: UUID().uuidString.lowercased(), kind: type.kind,
                                             filename: url.lastPathComponent, mime: type.mime, url: nil,
                                             digest: nil)
-            guard draft.parts.count < CaptureDraft.partLimit else { throw LocalFailure("This record is full.") }
+            guard draft.parts.count < CaptureDraft.partLimit else { throw LocalFailure(jxText("This record is full.")) }
             part.digest = try stage(part, from: url)
             return append(part) ? nil : hint.stringValue
         } catch { return error.localizedDescription }
@@ -846,30 +846,30 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
         draft.parts.append(part)
         _ = persistDraft()
         reloadAttachments()
-        fail("“" + name + "” could not be added: " + reason + ". Replace or remove this item.")
+        fail("“" + name + jxText("” could not be added: ") + reason + jxText(". Replace or remove this item."))
     }
 
     // Identify every failed file in a batch for replacement or removal.
     private func attachMany(_ urls: [URL]) {
         guard urls.count <= CaptureDraft.partLimit - draft.parts.count else {
-            keepRejected("Selection of \(urls.count) files", reason: "Too many files for one record. Choose fewer files."); return
+            keepRejected(jxText("Selection of %1$@ files", urls.count), reason: jxText("Too many files for one record. Choose fewer files.")); return
         }
         urls.forEach(attach)
     }
 
     func attachImage(_ data: Data) {
         do {
-            guard draft.parts.count < CaptureDraft.partLimit else { throw LocalFailure("This record is full.") }
-            guard data.count <= CaptureDraft.byteLimit else { throw LocalFailure("The pasted image exceeds 100 MB.") }
+            guard draft.parts.count < CaptureDraft.partLimit else { throw LocalFailure(jxText("This record is full.")) }
+            guard data.count <= CaptureDraft.byteLimit else { throw LocalFailure(jxText("The pasted image exceeds 100 MB.")) }
             let type = CapturePlanner.imageMime(data)
             var part = CaptureDraft.DraftPart(id: UUID().uuidString.lowercased(), kind: type.kind,
-                                            filename: "Pasted image." + type.ext, mime: type.mime, url: nil,
+                                            filename: jxText("Pasted image.") + type.ext, mime: type.mime, url: nil,
                                             digest: nil)
             try FileManager.default.createDirectory(at: CaptureDraft.dir(store), withIntermediateDirectories: true)
             try data.write(to: CaptureDraft.staged(store, part))
             part.digest = try store.checksum(CaptureDraft.staged(store, part))
             if !append(part) { keepRejected(part.filename ?? part.kind, reason: hint.stringValue) }
-        } catch { keepRejected("Pasted image", reason: error.localizedDescription) }
+        } catch { keepRejected(jxText("Pasted image"), reason: error.localizedDescription) }
     }
 
     func attachLink(_ url: URL) {
@@ -930,27 +930,27 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
             for index in draft.parts.indices where draft.parts[index].url == nil {
                 let part = draft.parts[index]
                 guard UUID(uuidString: part.id) != nil else {
-                    blocked.append("Damaged part ID: " + (part.filename ?? part.id)); continue
+                    blocked.append(jxText("Damaged part ID: ") + (part.filename ?? part.id)); continue
                 }
                 let file = CaptureDraft.staged(store, part)
                 guard FileManager.default.fileExists(atPath: file.path) else {
-                    blocked.append("Missing file: " + (part.filename ?? part.id)); continue
+                    blocked.append(jxText("Missing file: ") + (part.filename ?? part.id)); continue
                 }
                 let sha = try store.checksum(file)
                 if let digest = part.digest, digest != sha {
-                    blocked.append("File changed: " + (part.filename ?? part.id)); continue
+                    blocked.append(jxText("File changed: ") + (part.filename ?? part.id)); continue
                 }
                 if part.digest == nil { draft.parts[index].digest = sha }   // Add the missing checksum to a 3.0 draft.
             }
             if !blocked.isEmpty {
-                fail(blocked.joined(separator: "; ") + ". Choose Remove or Replace to continue.")
+                fail(blocked.joined(separator: "; ") + jxText(". Choose Remove or Replace to continue."))
                 return
             }
             let drafts = CapturePlanner.compose(text: input.string, textPartID: draft.textPartID!,
                                                 parts: draft.parts) { CaptureDraft.staged(store, $0) }
             guard !drafts.isEmpty else { collapse(); return }
             guard drafts.count <= CaptureDraft.partLimit else {
-                throw LocalFailure("Split this record into two. Each record can hold up to \(CaptureDraft.partLimit) parts.")
+                throw LocalFailure(jxText("Split this record into two. Each record can hold up to %1$@ parts.", CaptureDraft.partLimit))
             }
             // Reuse the receipt only if the kind, manifest, text and bytes match.
             // Preserve the draft and the published record on conflict.
@@ -961,7 +961,7 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
                       let existing = try? JSONDecoder().decode(LocalRecord.self,
                                from: Data(contentsOf: publishedFile)) else {
                     copyButton.isHidden = false
-                    throw LocalFailure("This ID already exists. Save a new entry to keep both.")
+                    throw LocalFailure(jxText("This ID already exists. Save a new entry to keep both."))
                 }
                 try draft.markMigration(store)
                 finish(existing)
@@ -969,15 +969,15 @@ final class QuickCaptureView: NSView, NSTextViewDelegate, NSTableViewDataSource,
             }
             let record = try store.item(drafts, source: "Mac Quick Capture", id: draft.id)
             let manifest = try store.itemManifest(record)
-            guard manifest.count == drafts.count else { throw LocalFailure("The saved part count differs. Try again.") }
+            guard manifest.count == drafts.count else { throw LocalFailure(jxText("The saved part count differs. Try again.")) }
             for (expect, part) in zip(drafts, manifest) {
                 guard expect.part.id == part.id, expect.part.kind == part.kind,
                       expect.part.text == part.text, expect.part.url == part.url,
                       expect.part.filename == part.filename else {
-                    throw LocalFailure("The saved content differs. Your files remain in the draft.")
+                    throw LocalFailure(jxText("The saved content differs. Your files remain in the draft."))
                 }
             }
-            guard CaptureDraft.publishedMatches(draft, store: store) else { throw LocalFailure("The saved files differ from the draft. Your draft is safe.") }
+            guard CaptureDraft.publishedMatches(draft, store: store) else { throw LocalFailure(jxText("The saved files differ from the draft. Your draft is safe.")) }
             try draft.markMigration(store)
             finish(record)
         } catch { fail(error.localizedDescription) }   // Keep the draft on failure.
@@ -1039,15 +1039,15 @@ final class QuickReceiptView: NSView {
         status.font = .systemFont(ofSize: 11)
         status.textColor = .secondaryLabelColor
         addSubview(status)
-        let open = NSButton(title: "Open", target: nil, action: nil)
+        let open = NSButton(title: jxText("Open"), target: nil, action: nil)
         open.frame = NSRect(x: 10, y: 8, width: 90, height: 26)
         open.bezelStyle = .rounded
         open.setAccessibilityIdentifier("receipt-open-original")
-        let done = NSButton(title: "Done", target: nil, action: nil)
+        let done = NSButton(title: jxText("Done"), target: nil, action: nil)
         done.frame = NSRect(x: 106, y: 8, width: 96, height: 26)
         done.bezelStyle = .rounded
         done.setAccessibilityIdentifier("receipt-resume")
-        let local = NSButton(title: "Local copy", target: nil, action: nil)
+        let local = NSButton(title: jxText("Local copy"), target: nil, action: nil)
         local.frame = NSRect(x: 208, y: 8, width: 100, height: 26)
         local.bezelStyle = .rounded
         local.setAccessibilityIdentifier("receipt-show-local")
@@ -1079,7 +1079,7 @@ final class QuickReceiptView: NSView {
     }
     func update() {
         let pending = store.pending(record)
-        status.stringValue = pending ? "Saved locally · Sync pending" : "Synced to library"
+        status.stringValue = pending ? jxText("Saved locally · Sync pending") : jxText("Synced to library")
         title.stringValue = Self.excerpt(record, store: store)
     }
 }

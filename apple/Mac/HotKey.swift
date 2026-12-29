@@ -21,12 +21,12 @@ struct HotKeySpec: Equatable {
                | (shift ? shiftKey : 0) | (command ? cmdKey : 0))
     }
     var displayName: String {
-        if disabled { return "Off" }
+        if disabled { return jxText("Off") }
         return (control ? "⌃" : "") + (option ? "⌥" : "") + (shift ? "⇧" : "")
             + (command ? "⌘" : "") + (Self.names[keyName] ?? keyName.uppercased())
     }
     static let keys: [(name: String, code: UInt32, label: String)] = [
-        ("space", UInt32(kVK_Space), "Space"), ("comma", UInt32(kVK_ANSI_Comma), ","),
+        ("space", UInt32(kVK_Space), jxText("Space")), ("comma", UInt32(kVK_ANSI_Comma), ","),
         ("period", UInt32(kVK_ANSI_Period), "."), ("n", UInt32(kVK_ANSI_N), "N"),
         ("v", UInt32(kVK_ANSI_V), "V"), ("b", UInt32(kVK_ANSI_B), "B"),
         ("j", UInt32(kVK_ANSI_J), "J"), ("k", UInt32(kVK_ANSI_K), "K"),
@@ -88,14 +88,14 @@ final class HotKey {
             Unmanaged<HotKey>.fromOpaque(pointer).takeUnretainedValue().action()
             return noErr
         }, 1, &type, Unmanaged.passUnretained(self).toOpaque(), &handler)
-        guard installed == noErr else { throw LocalFailure("Could not listen for keyboard shortcuts.") }
+        guard installed == noErr else { throw LocalFailure(jxText("Could not listen for keyboard shortcuts.")) }
         let id = EventHotKeyID(signature: 0x4A584854, id: 1)
         let status = RegisterEventHotKey(spec.keyCode, spec.modifiers, id, GetApplicationEventTarget(), 0, &hotKey)
         guard status == noErr else {
             if let handler { RemoveEventHandler(handler); self.handler = nil }
             throw status == OSStatus(eventHotKeyExistsErr)
-                ? LocalFailure("\(spec.displayName) is already in use. Choose another shortcut or use the menu bar.")
-                : LocalFailure("Could not register \(spec.displayName) (status \(status)).")
+                ? LocalFailure(jxText("%1$@ is already in use. Choose another shortcut or use the menu bar.", spec.displayName))
+                : LocalFailure(jxText("Could not register %1$@ (status %2$@).", spec.displayName, status))
         }
     }
 

@@ -418,16 +418,24 @@ enum NativeLibrary {
 }
 
 // Derived metadata never changes a manifest, an original or its upload queue.
+#if !os(macOS)
+// Only the Mac target ships these resources. Other targets retain the existing English labels.
+private func jxText(_ english:String, _ args:Any...) -> String {
+    guard !args.isEmpty else { return english }
+    return String(format:english,arguments:args.map { String(describing:$0) as NSString })
+}
+#endif
+
 enum TimelineKind: String, Codable, CaseIterable {
     case reading, idea, plan, reference, keep, pending
     var label: String {
         switch self {
-        case .reading: return "Reading"
-        case .idea: return "Idea"
-        case .plan: return "Plan"
-        case .reference: return "Reference"
-        case .keep: return "Keep as is"
-        case .pending: return "To sort"
+        case .reading: return jxText("Reading")
+        case .idea: return jxText("Idea")
+        case .plan: return jxText("Plan")
+        case .reference: return jxText("Reference")
+        case .keep: return jxText("Keep as is")
+        case .pending: return jxText("To sort")
         }
     }
 }
@@ -728,6 +736,34 @@ extension NativeLibrary {
 import SwiftUI
 
 #if os(macOS)
+// Use an explicit list of display strings. Records, API keys, source identifiers
+// and archive paths are independent of the chosen interface language.
+enum MacStrings {
+    static let preference = "jx.interface.language"
+    static var preferred: String {
+        MacRuntimeProfile.preferences.string(forKey:preference) == "zh-Hans" ? "zh-Hans" : "en"
+    }
+    #if WR_ACCEPTANCE
+    static var language = "en"
+    static var bundle: Bundle {
+        let folder = URL(fileURLWithPath:#filePath).deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Mac/\(language).lproj")
+        return Bundle(url:folder) ?? .main
+    }
+    #else
+    // Resolve once at launch so existing windows and new sheets use one language.
+    static let language = preferred
+    static let bundle = Bundle.main.url(forResource:language,withExtension:"lproj")
+        .flatMap { Bundle(url:$0) } ?? .main
+    #endif
+}
+
+func jxText(_ english:String, _ args:Any...) -> String {
+    let format = MacStrings.bundle.localizedString(forKey:english,value:english,table:"Localizable")
+    guard !args.isEmpty else { return format }
+    return String(format:format,arguments:args.map { String(describing:$0) as NSString })
+}
+
 enum ReaderTheme {
     // Standalone native test runners do not contain an asset catalog.
     static let accent = NSColor(named: "AccentColor") ?? NSColor(name: nil) { appearance in
@@ -745,7 +781,7 @@ struct TimelineBadge: View {
     @Environment(\.colorScheme) private var scheme
     private var ink: Color {
         #if os(macOS)
-        return kind == .pending ? .secondary : ReaderTheme.tint
+        return .secondary
         #else
         if kind == .pending {
             return scheme == .dark ? Color(red: 1, green: 0.81, blue: 0.55) : Color(red: 0.49, green: 0.26, blue: 0.05)
@@ -793,14 +829,14 @@ struct TimelineInspector: View {
         HStack(spacing: 16) {
             if let fact {
                 categoryMenu(fact)
-                    .help(state.manual == nil ? fact.reason : "Chosen by you")
+                    .help(state.manual == nil ? fact.reason : jxText("Chosen by you"))
                 let count = state.resolved(nearby).count
                 let problem = !issue.isEmpty || conflict != nil
                 if count > 0 || problem || (paired && state.dirty) {
                     Button {
                         detailsOpen.toggle()
                     } label: {
-                        Label(problem ? "Review" : count == 0 ? "Sync" : "Links (\(count))",
+                        Label(problem ? jxText("Review") : count == 0 ? jxText("Sync") : jxText("Links (%1$@)", count),
                               systemImage: problem ? "exclamationmark.circle" : count == 0 ? "arrow.triangle.2.circlepath" : "link")
                             .foregroundStyle(problem ? Color.red : ReaderTheme.tint)
                     }.buttonStyle(.plain)
@@ -821,8 +857,8 @@ struct TimelineInspector: View {
                         .foregroundStyle(state.starred ? Color.orange : Color.secondary)
                         .font(.system(size: 17)).frame(width: 24, height: 26)
                 }.buttonStyle(.plain).disabled(submitting)
-                    .accessibilityLabel(state.starred ? "Unstar on this device" : "Star on this device")
-                    .help(state.starred ? "Unstar" : "Star")
+                    .accessibilityLabel(state.starred ? jxText("Unstar on this device") : jxText("Star on this device"))
+                    .help(state.starred ? jxText("Unstar") : jxText("Star"))
             } else if !issue.isEmpty {
                 Text(issue).font(.caption).lineLimit(1).help(issue)
             }
@@ -849,7 +885,7 @@ struct TimelineInspector: View {
         HStack(alignment: .top) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(state.synced?.summary ?? fact.summary).font(.title3.weight(.semibold)).lineLimit(2)
-                Label(state.manual == nil ? (state.categoryChanged ? fact.reason : state.synced?.reason ?? fact.reason) : "Chosen by you", systemImage: state.manual == nil ? "sparkles" : "checkmark")
+                Label(state.manual == nil ? (state.categoryChanged ? fact.reason : state.synced?.reason ?? fact.reason) : jxText("Chosen by you"), systemImage: state.manual == nil ? "sparkles" : "checkmark")
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             Spacer()
@@ -862,7 +898,7 @@ struct TimelineInspector: View {
                     .foregroundStyle(state.starred ? Color.orange : Color.secondary)
                     .font(.title3)
             }.buttonStyle(.plain).disabled(submitting)
-                .accessibilityLabel(state.starred ? "Unstar on this device" : "Star on this device")
+                .accessibilityLabel(state.starred ? jxText("Unstar on this device") : jxText("Star on this device"))
         }
     }
 
@@ -877,20 +913,20 @@ struct TimelineInspector: View {
                     relatedRow(item)
                 }
                 if links.count > 3 {
-                    Button(showMore ? "Show less" : "Show all \(links.count)") { showMore.toggle() }
+                    Button(showMore ? jxText("Show less") : jxText("Show all %1$@", links.count)) { showMore.toggle() }
                         .buttonStyle(.plain).foregroundStyle(relatedTint)
                 }
             }
         }
         if !issue.isEmpty { Text(issue).font(.caption).foregroundStyle(.secondary) }
         if let conflict {
-            Text("Library changes · " + conflict.category.label).font(.callout)
+            Text(jxText("Library changes · ") + conflict.category.label).font(.callout)
             HStack {
-                Button("Use library version") { resolve(with: conflict, overwrite: false) }
-                Button("Keep my changes") { resolve(with: conflict, overwrite: true) }
+                Button(jxText("Use library version")) { resolve(with: conflict, overwrite: false) }
+                Button(jxText("Keep my changes")) { resolve(with: conflict, overwrite: true) }
             }.disabled(submitting)
         } else if paired && state.dirty && !submitting && !refreshing {
-            Button("Sync my changes") { Task { await reconcile() } }
+            Button(jxText("Sync my changes")) { Task { await reconcile() } }
                 .font(.caption)
         }
     }
@@ -903,7 +939,7 @@ struct TimelineInspector: View {
                 }
                 if state.manual != nil {
                     Divider()
-                    Button("Restore automatic sorting") { changeCategory(nil) }
+                    Button(jxText("Restore automatic sorting")) { changeCategory(nil) }
                 }
             } label: {
                 #if os(macOS)
@@ -917,10 +953,10 @@ struct TimelineInspector: View {
             }
             #if os(macOS)
             .menuStyle(.borderlessButton).foregroundStyle(ReaderTheme.tint)
-            .accessibilityLabel("Category, " + state.category(fact).label)
+            .accessibilityLabel(jxText("Category, ") + state.category(fact).label)
             #endif
             .fixedSize().accessibilityIdentifier("timeline-category")
-            if undo != nil { Button("Undo") { restore() }.buttonStyle(.borderless) }
+            if undo != nil { Button(jxText("Undo")) { restore() }.buttonStyle(.borderless) }
             if submitting { ProgressView().controlSize(.small) }
         }.disabled(submitting || conflict != nil)
     }
@@ -943,17 +979,17 @@ struct TimelineInspector: View {
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }.buttonStyle(.plain)
             if link.relation == "suggested" {
-                Button("Link") { changeLink(link, "link") }.fixedSize().disabled(submitting || conflict != nil)
+                Button(jxText("Link")) { changeLink(link, "link") }.fixedSize().disabled(submitting || conflict != nil)
             }
-            Button(link.relation == "suggested" ? "Dismiss" : "Unlink") { changeLink(link, "hide") }
+            Button(link.relation == "suggested" ? jxText("Dismiss") : jxText("Unlink")) { changeLink(link, "hide") }
                 .fixedSize().disabled(submitting || conflict != nil)
         }.buttonStyle(.borderless)
     }
 
     private func reason(_ link: TimelineLink) -> String {
-        if link.relation == "confirmed" { return "Linked by you" }
-        if link.relation == "suggested" { return "Suggested · " + link.reason }
-        return "Automatically linked · " + link.reason
+        if link.relation == "confirmed" { return jxText("Linked by you") }
+        if link.relation == "suggested" { return jxText("Suggested · ") + link.reason }
+        return jxText("Automatically linked · ") + link.reason
     }
 
     private func changeCategory(_ value: TimelineKind?, undoing: Bool = false) {
@@ -1059,7 +1095,7 @@ struct TimelineInspector: View {
                     conflict = latest
                     return
                 }
-                issue = state.dirty ? "Saved on this device. Sync pending." + error.localizedDescription : "Using changes on this device"
+                issue = state.dirty ? jxText("Saved on this device. Sync pending.") + error.localizedDescription : jxText("Using changes on this device")
             }
         }
     }

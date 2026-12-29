@@ -100,9 +100,9 @@ final class WRReader: ObservableObject {
             library = saved
             disk = d
             stats = saved.stats
-            issue = saved.error
+            issue = saved.syncIssue
             if saved.interrupted == true && !saved.automatic {
-                progress = "Sync was interrupted. Click Sync now to resume."
+                progress = jxText("Sync was interrupted. Click Sync now to resume.")
             }
         } catch { issue = WRFailure.storage.message; return }
         timer = Timer.scheduledTimer(withTimeInterval:60,repeats:true) { [weak self] _ in
@@ -114,7 +114,7 @@ final class WRReader: ObservableObject {
     }
     @objc private func wake() { tick() }
     static func due(_ l: WRLibrary, now: Int) -> Bool {
-        let resume = l.repairedInitialSync != true && l.lastSync == 0 && l.error == WRFailure.gateway.message
+        let resume = l.repairedInitialSync != true && l.lastSync == 0 && [WRFailure.gateway.message,"WeRead did not return this data. Check authorization or try again later.","微信读书暂未提供这些数据，请稍后重试或检查授权。"].contains(l.error)
         return l.connected && l.automatic && (resume || l.interrupted == true || now - l.lastCheck >= 3600)
     }
     private func tick() {
@@ -132,7 +132,7 @@ final class WRReader: ObservableObject {
         if window == nil {
             let w = WRWindow(contentRect:NSRect(x:0,y:0,width:906,height:620),
                              styleMask:[.titled,.closable,.miniaturizable,.resizable],backing:.buffered,defer:false)
-            w.title = "WeRead · Jianxiang"
+            w.title = jxText("WeRead · Jianxiang")
             w.contentMinSize = NSSize(width:796,height:556)
             w.isReleasedWhenClosed = false
             w.contentView = NSHostingView(rootView:WRPanel(reader:self))
@@ -148,7 +148,7 @@ final class WRReader: ObservableObject {
         try disk.save(value)
         library = value
         stats = value.stats
-        issue = value.error
+        issue = value.syncIssue
         NotificationCenter.default.post(name:Notification.Name("JXTimelineRefresh"),object:nil)
     }
     private func update(_ change: (inout WRLibrary) throws -> Void) {
@@ -170,7 +170,7 @@ final class WRReader: ObservableObject {
     func untrack(_ id: String) { update { $0.books[id]?.tracked = false } }
     func stop() {
         guard running else { return }
-        progress = "Stopping…"
+        progress = jxText("Stopping…")
         run?.cancel()
     }
     func disconnect(remove: Bool) {
@@ -194,11 +194,15 @@ final class WRReader: ObservableObject {
         }
     }
     func sync(token: String? = nil, auto: Bool? = nil, only: String? = nil,
-              refresh: Bool = false, background: Bool = false) {
+              refresh: Bool = false, background: Bool = false, retryYear: Int? = nil) {
+        let full = only == nil && retryYear == nil
+        if let y = retryYear {
+            guard only == nil, token == nil, !refresh, library.failedYears.contains(y) else { return }
+        }
         guard available, !running, library.connected || token != nil else { return }
         let key = token?.trimmingCharacters(in:.whitespacesAndNewlines)
         if let key, key.isEmpty || key.count > 4096 || !key.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) {
-            issue = "Paste the entire API key, without spaces or a URL."
+            issue = jxText("Paste the entire API key, without spaces or a URL.")
             return
         }
         running = true
@@ -206,8 +210,8 @@ final class WRReader: ObservableObject {
         let auth = access
         var initial = library
         if let auto { initial.automatic = auto }
-        if only == nil { initial.repairedInitialSync = true }
-        progress = "Connecting to WeRead…"
+        if full { initial.repairedInitialSync = true }
+        progress = jxText("Connecting to WeRead…")
         issue = ""
         run = Task {
             defer { running = false; run = nil }
@@ -229,7 +233,7 @@ final class WRReader: ObservableObject {
                     try await worker.authenticate()
                     try Task.checkCancellation()
                     if let key { try auth.save(key) }
-                    if key != nil || only == nil {
+                    if key != nil || full {
                         worker.library.connected = true
                         worker.library.error = ""
                         worker.library.interrupted = true
@@ -240,12 +244,12 @@ final class WRReader: ObservableObject {
                         }
                     }
                     accepted = true
-                    try await worker.run(only:only,refresh:refresh)
+                    try await worker.run(only:only,refresh:refresh,retryYear:retryYear)
                     try Task.checkCancellation()
                     var result = worker.library
-                    if only == nil { result.lastCheck = Int(Date().timeIntervalSince1970) }
+                    if full { result.lastCheck = Int(Date().timeIntervalSince1970) }
                     // A one-book refresh must not clear an unresolved history or catalog failure.
-                    if only == nil { result.error = "" }
+                    if full { result.error = "" }
                     return (result as WRLibrary?, nil as WRFailure?, false)
                 } catch {
                     let problem = error as? WRFailure ?? .network
@@ -256,45 +260,54 @@ final class WRReader: ObservableObject {
                 await work.value
             } onCancel: { work.cancel() }
             var result = outcome ?? library
-            result.interrupted = false
-            if only == nil { result.repairedInitialSync = true }
+            if full {
+                result.interrupted = false
+                result.repairedInitialSync = true
+            }
             if stopped || Task.isCancelled {
-                result.automatic = false
-                progress = "Paused. Everything synced so far is on this Mac."
-                result.error = ""
+                if full { result.automatic = false; result.error = "" }
+                progress = jxText("Paused. Everything synced so far is on this Mac.")
             } else if let failure {
                 progress = ""
-                result.error = failure == .auth && key != nil ? "WeRead rejected the key. Get a new one and paste the entire key." : failure.message
-                if failure == .secret && background {
-                    result.error = "Keychain needs permission. Click Sync now and allow access to the saved key."
+                if case .partial = failure {
+                    // Other failures are stored separately from the retryable year gaps.
+                } else if full {
+                    result.error = failure == .auth && key != nil ? jxText("WeRead rejected the key. Get a new one and paste the entire key.") : failure.message
                 }
-                if only == nil && key == nil {
+                if failure == .secret && background {
+                    result.error = jxText("Keychain needs permission. Click Sync now and allow access to the saved key.")
+                }
+                if full && key == nil {
                     result.lastCheck = now
                     if failure == .auth || failure == .account { result.automatic = false }
                 }
-                retryAt = now + 3600
+                if full { retryAt = now + 3600 }
             } else {
                 let s = result.stats
                 let delta = (s.books - old.books,s.lines - old.lines,s.thoughts - old.thoughts)
-                progress = delta == (0,0,0) ? "Up to date" :
-                    "Added \(delta.0) books, \(delta.1) highlights and \(delta.2) thoughts"
-                retryAt = 0
+                progress = delta == (0,0,0) ? jxText("Up to date") :
+                    jxText("Added %1$@ books, %2$@ highlights and %3$@ thoughts", delta.0, delta.1, delta.2)
+                if full { retryAt = 0 }
+                else if let y = retryYear { progress = jxText("Updated %1$@", y) }
             }
-            do { try publish(result) } catch { issue = WRFailure.storage.message }
+            do {
+                try publish(result)
+                if !full, let failure, !stopped { issue = failure.message }
+            } catch { issue = WRFailure.storage.message }
         }
     }
     func chooseExport() {
         guard available, !running else { return }
         let panel = NSOpenPanel()
-        panel.title = "Import your WeRead notes"
-        panel.message = "Choose your own weread-cli JSON or JSONL export. Matching IDs update existing notes. Other notes stay intact."
-        panel.prompt = "Import notes"
+        panel.title = jxText("Import your WeRead notes")
+        panel.message = jxText("Choose your own weread-cli JSON or JSONL export. Matching IDs update existing notes. Other notes stay intact.")
+        panel.prompt = jxText("Import notes")
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK else { return }
         let urls = panel.urls
         let initial = library
-        progress = "Importing notes…"
+        progress = jxText("Importing notes…")
         running = true
         run = Task {
             defer { running = false; run = nil }
@@ -314,10 +327,10 @@ final class WRReader: ObservableObject {
                 let before = stats
                 try publish(result)
                 configuring = false
-                progress = "Imported \(stats.lines - before.lines) highlights and \(stats.thoughts - before.thoughts) thoughts"
+                progress = jxText("Imported %1$@ highlights and %2$@ thoughts", stats.lines - before.lines, stats.thoughts - before.thoughts)
             } catch {
                 progress = ""
-                issue = Task.isCancelled ? "Import cancelled." : (error as? WRFailure ?? .file).message
+                issue = Task.isCancelled ? jxText("Import cancelled.") : (error as? WRFailure ?? .file).message
             }
         }
     }
@@ -331,7 +344,7 @@ final class WRReader: ObservableObject {
     }
     func preview(_ value: WRLibrary) {
         library = value
-        issue = value.error
+        issue = value.syncIssue
         stats = value.stats
         loaded = true
         disk = WRDisk(root:FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))

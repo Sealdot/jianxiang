@@ -3,6 +3,13 @@ import AppKit
 enum CaptureAppearance {
     @MainActor static func main() throws {
         NSApplication.shared.setActivationPolicy(.prohibited)
+        for lang in ["en","zh-Hans"] {
+            MacStrings.language = lang
+            try verify(prefix:lang == "en" ? "" : "zh-")
+        }
+        MacStrings.language = "en"
+    }
+    @MainActor private static func verify(prefix:String) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = try LocalStore(root: root)
@@ -26,7 +33,7 @@ enum CaptureAppearance {
             let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
             view.cacheDisplay(in: view.bounds, to: bitmap)
             if let folder = ProcessInfo.processInfo.environment["CAPTURE_SNAPSHOTS"] {
-                let url = URL(fileURLWithPath: folder).appendingPathComponent(name + ".png")
+                let url = URL(fileURLWithPath: folder).appendingPathComponent(prefix + name + ".png")
                 try bitmap.representation(using: .png, properties: [:])!.write(to: url)
             }
             func brightness(_ x: Int, _ y: Int) -> CGFloat {

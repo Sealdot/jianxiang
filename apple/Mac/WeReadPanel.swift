@@ -1,6 +1,15 @@
 import AppKit
 import SwiftUI
 
+extension WRNote {
+    func citation(in book: WRBook) -> String? {
+        // A thought belongs to the reader. Only its linked passage may be quoted.
+        guard !book.title.isEmpty, book.notes[id] == self else { return nil }
+        return SourceCitation.markdown(thought ? quote : content,title:book.title,
+                                       metadata:[jxText("WeRead"),book.author,chapter,wrDate(created)])
+    }
+}
+
 private let wrInk = Color(red:0.06,green:0.26,blue:0.23)
 private let wrPaper = Color(red:0.99,green:0.96,blue:0.84)
 private let wrSun = Color(red:0.99,green:0.72,blue:0.35)
@@ -10,7 +19,7 @@ private func wrDate(_ value: Int, time: Bool = false) -> String {
     guard value > 0 else { return "" }
     let f = DateFormatter()
     f.locale = Locale(identifier:"en_US")
-    f.dateFormat = time ? "MMM d, HH:mm" : "MMM d, yyyy"
+    f.dateFormat = time ? "yyyy-MM-dd HH:mm" : "yyyy-MM-dd"
     return f.string(from:Date(timeIntervalSince1970:TimeInterval(value)))
 }
 
@@ -66,6 +75,7 @@ struct WRPanel: View {
     @State private var automatic = true
     @State private var confirm: Prompt?
     @State private var noteType = 0
+    @State private var copiedNote: String?
     @FocusState private var searchFocused: Bool
     private enum Prompt: String, Identifiable {
         case bulk, forget, clear
@@ -93,22 +103,22 @@ struct WRPanel: View {
         .onChange(of:reader.selected) { _,_ in noteType = 0 }
         .onChange(of:reader.query) { _,_ in noteType = 0 }
         .onReceive(NotificationCenter.default.publisher(for:NSWindow.willCloseNotification)) { note in
-            if (note.object as? NSWindow)?.title == "WeRead · Jianxiang" { token = "" }
+            if (note.object as? NSWindow)?.title == jxText("WeRead · Jianxiang") { token = "" }
         }
         .alert(item:$confirm) { choice in
             switch choice {
             case .bulk:
-                return Alert(title:Text("Do you have bulk access from Tencent?"),
-                    message:Text("A standard key syncs one book at a time. Only enable bulk sync if Tencent has granted you separate permission. Sync starts immediately."),
-                    primaryButton:.default(Text("I have permission, sync now")) { reader.bulk(true) },
-                    secondaryButton:.cancel(Text("Keep per-book sync")))
+                return Alert(title:Text(jxText("Do you have bulk access from Tencent?")),
+                    message:Text(jxText("A standard key syncs one book at a time. Only enable bulk sync if Tencent has granted you separate permission. Sync starts immediately.")),
+                    primaryButton:.default(Text(jxText("I have permission, sync now"))) { reader.bulk(true) },
+                    secondaryButton:.cancel(Text(jxText("Keep per-book sync"))))
             case .forget:
-                return Alert(title:Text("Disconnect WeRead?"),message:Text("This removes the key from Keychain and stops updates. Your books and notes remain searchable."),
-                    primaryButton:.destructive(Text("Disconnect")) { reader.disconnect(remove:false); token = "" },secondaryButton:.cancel(Text("Cancel")))
+                return Alert(title:Text(jxText("Disconnect WeRead?")),message:Text(jxText("This removes the key from Keychain and stops updates. Your books and notes remain searchable.")),
+                    primaryButton:.destructive(Text(jxText("Disconnect"))) { reader.disconnect(remove:false); token = "" },secondaryButton:.cancel(Text(jxText("Cancel"))))
             case .clear:
-                return Alert(title:Text("Remove WeRead data from this Mac?"),
-                    message:Text("This disconnects WeRead and permanently removes local books, highlights, thoughts and notes imported from files. WeRead and your other Jianxiang notes are unaffected."),
-                    primaryButton:.destructive(Text("Remove local data")) { reader.disconnect(remove:true); token = "" },secondaryButton:.cancel(Text("Cancel")))
+                return Alert(title:Text(jxText("Remove WeRead data from this Mac?")),
+                    message:Text(jxText("This disconnects WeRead and permanently removes local books, highlights, thoughts and notes imported from files. WeRead and your other Jianxiang notes are unaffected.")),
+                    primaryButton:.destructive(Text(jxText("Remove local data"))) { reader.disconnect(remove:true); token = "" },secondaryButton:.cancel(Text(jxText("Cancel"))))
             }
         }
     }
@@ -116,36 +126,42 @@ struct WRPanel: View {
         GeometryReader { bounds in
             HStack(spacing:0) {
                 VStack(alignment:.leading,spacing:0) {
-                    Label("Jianxiang   /   Reading",systemImage:"books.vertical").font(.system(size:13,weight:.medium)).foregroundStyle(wrPaper.opacity(0.86))
+                    Label(jxText("Jianxiang   /   Reading"),systemImage:"books.vertical").font(.system(size:13,weight:.medium)).foregroundStyle(wrPaper.opacity(0.86))
                     Spacer()
-                    Text("Your books,\nyour thoughts.").font(.system(size:33,weight:.semibold,design:.serif)).lineSpacing(5)
+                    Text(jxText("Your books,\nyour thoughts.")).font(.system(size:33,weight:.semibold,design:.serif)).lineSpacing(5)
                     Spacer()
                     BookPlate().frame(maxWidth:285).frame(maxWidth:.infinity)
                     Spacer()
                     Divider().overlay(wrPaper.opacity(0.32)).padding(.bottom,16)
-                    Label("Only on this Mac",systemImage:"lock").font(.system(size:13,weight:.medium))
-                    Text("Search your reading here. It stays off paired devices and cloud models.")
+                    Label(jxText("Only on this Mac"),systemImage:"lock").font(.system(size:13,weight:.medium))
+                    Text(jxText("Search your reading here. It stays off paired devices and cloud models."))
                         .font(.callout).lineSpacing(3).foregroundStyle(wrPaper.opacity(0.8)).padding(.top,7).fixedSize(horizontal:false,vertical:true)
                 }
                 .foregroundStyle(wrPaper).padding(34).frame(width:bounds.size.width * 0.40,height:bounds.size.height)
                 .background(wrInk)
                 VStack(alignment:.leading,spacing:0) {
                     Spacer()
-                    Text("Connect WeRead").font(.system(size:26,weight:.semibold))
-                    Text("Bring in your reading history and finished books. Choose which books to sync notes from, or import a file.")
+                    Text(jxText("WeRead")).font(.system(size:26,weight:.semibold))
+                    HStack {
+                        Button(jxText("Import notes…")) { reader.chooseExport() }.disabled(busy || !reader.available)
+                        Text(jxText("Local file · No key needed")).foregroundStyle(.secondary)
+                    }.padding(.top,16)
+                    Divider().padding(.vertical,18)
+                    Text(jxText("Connect WeRead")).font(.title3.bold())
+                    Text(jxText("Sync books and tracked notes. Your Jianxiang notes stay on this Mac."))
                         .foregroundStyle(.secondary).lineSpacing(4).fixedSize(horizontal:false,vertical:true).padding(.top,12)
-                    keyField.padding(.top,30)
-                    Toggle("Sync hourly while Jianxiang is running",isOn:$automatic).padding(.top,17)
+                    keyField.padding(.top,16)
+                    Toggle(jxText("Sync hourly while Jianxiang is running"),isOn:$automatic).padding(.top,17)
                     Button(action:connect) {
-                        Text("Connect and sync").fontWeight(.medium).frame(maxWidth:.infinity)
+                        Text(jxText("Connect and sync")).fontWeight(.medium).frame(maxWidth:.infinity)
                     }.controlSize(.large).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(!canConnect).padding(.top,24)
                     feedback.padding(.top,12)
                     Spacer()
                     Divider().padding(.bottom,15)
                     HStack {
-                        Button("Import notes…") { reader.chooseExport() }.buttonStyle(.borderless).tint(ReaderTheme.tint).disabled(busy || !reader.available)
+                        if !canConnect && !busy { Text(jxText("Paste a key to connect")).font(.callout).foregroundStyle(.secondary) }
                         Spacer()
-                        Link("WeRead API terms",destination:wrAgreement).font(.callout)
+                        Link(jxText("WeRead API terms"),destination:wrAgreement).font(.callout)
                     }
                 }.frame(maxWidth:424).padding(.horizontal,38).padding(.vertical,32)
                     .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.center)
@@ -155,20 +171,20 @@ struct WRPanel: View {
     private var keyField: some View {
         VStack(alignment:.leading,spacing:10) {
             HStack {
-                Text("WeRead API key").fontWeight(.medium)
+                Text(jxText("WeRead API key")).fontWeight(.medium)
                 Spacer()
-                Link(destination:wrLink) { Label("Get key",systemImage:"arrow.up.right.square") }
+                Link(destination:wrLink) { Label(jxText("Get key"),systemImage:"arrow.up.right.square") }
             }
             HStack(spacing:8) {
-                SecureField(l.connected ? "Paste a new key" : "Paste your API key",text:$token)
+                SecureField(l.connected ? jxText("Paste a new key") : jxText("Paste your API key"),text:$token)
                     .textContentType(.password).textFieldStyle(.plain).onSubmit { if canConnect { connect() } }
                     .accessibilityIdentifier("weread-key")
-                Button("Paste") {
+                Button(jxText("Paste")) {
                     token = (NSPasteboard.general.string(forType:.string) ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
                 }.buttonStyle(.borderless).foregroundStyle(ReaderTheme.tint)
             }.padding(11).background(Color(nsColor:.textBackgroundColor),in:RoundedRectangle(cornerRadius:8))
                 .overlay(RoundedRectangle(cornerRadius:8).stroke(.quaternary)).disabled(busy)
-            Text("Copy the key from WeRead, then paste it here. Once verified, it’s stored in this Mac’s Keychain.")
+            Text(jxText("Copy the key from WeRead, then paste it here. Once verified, it’s stored in this Mac’s Keychain."))
                 .font(.callout).foregroundStyle(.secondary).lineSpacing(3).fixedSize(horizontal:false,vertical:true)
         }
     }
@@ -188,7 +204,7 @@ struct WRPanel: View {
                 ProgressView().controlSize(.small)
                 Text(reader.progress).lineLimit(1)
                 Spacer()
-                Button("Stop") { reader.stop() }.buttonStyle(.borderless).tint(ReaderTheme.tint)
+                Button(jxText("Stop")) { reader.stop() }.buttonStyle(.borderless).tint(ReaderTheme.tint)
             }
         } else if !reader.progress.isEmpty {
             Text(reader.progress).foregroundStyle(.secondary).lineLimit(2)
@@ -197,50 +213,50 @@ struct WRPanel: View {
     private var preferences: some View {
         VStack(spacing:0) {
             HStack {
-                Button { reader.configuring = false; token = "" } label: { Label("Back to books",systemImage:"chevron.left") }
+                Button { reader.configuring = false; token = "" } label: { Label(jxText("Back to books"),systemImage:"chevron.left") }
                     .buttonStyle(.borderless).keyboardShortcut(.cancelAction)
                 Spacer()
-                Text("Sync settings").font(.headline)
+                Text(jxText("Sync settings")).font(.headline)
                 Spacer()
-                Text(l.connected ? "Connected" : "Disconnected").foregroundStyle(.secondary)
+                Text(l.connected ? jxText("Connected") : jxText("Disconnected")).foregroundStyle(.secondary)
             }.padding(.horizontal,24).padding(.vertical,17)
             Divider()
             ScrollView {
                 VStack(alignment:.leading,spacing:18) {
                     if l.connected {
-                        Toggle("Sync hourly",isOn:Binding(get:{l.automatic},set:reader.automatic))
+                        Toggle(jxText("Sync hourly"),isOn:Binding(get:{l.automatic},set:reader.automatic))
                             .toggleStyle(.switch).disabled(busy).font(.headline)
-                        Text("Jianxiang checks for changes while it runs and catches up after sleep or a restart. Notes deleted in WeRead stay on this Mac.")
+                        Text(jxText("Jianxiang checks for changes while it runs and catches up after sleep or a restart. Notes deleted in WeRead stay on this Mac."))
                             .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         Divider()
-                        Text("Highlights and thoughts").font(.headline)
-                        Toggle("Sync notes for all books",isOn:Binding(get:{ l.bulk },set:{ if $0 { confirm = .bulk } else { reader.bulk(false) } }))
+                        Text(jxText("Highlights and thoughts")).font(.headline)
+                        Toggle(jxText("Sync notes for all books"),isOn:Binding(get:{ l.bulk },set:{ if $0 { confirm = .bulk } else { reader.bulk(false) } }))
                             .disabled(busy)
-                        Text("Choose Sync this book for individual books. Bulk sync needs separate permission from Tencent. Turning it off keeps individually selected books in sync.")
+                        Text(jxText("Choose Sync this book for individual books. Bulk sync needs separate permission from Tencent. Turning it off keeps individually selected books in sync."))
                             .foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                         HStack {
-                            Button("Recheck history") { reader.configuring = false; reader.sync(refresh:true) }.disabled(busy)
-                            Button("Import notes…") { reader.chooseExport() }.disabled(busy)
+                            Button(jxText("Recheck history")) { reader.configuring = false; reader.sync(refresh:true) }.disabled(busy)
+                            Button(jxText("Import notes…")) { reader.chooseExport() }.disabled(busy)
                             Spacer()
-                            Link("API terms",destination:wrAgreement)
+                            Link(jxText("API terms"),destination:wrAgreement)
                         }
                         Divider()
                     }
                     keyField
                     HStack {
                         if l.connected {
-                            Button("Disconnect…",role:.destructive) { confirm = .forget }.disabled(busy)
-                        } else { Toggle("Sync hourly",isOn:$automatic) }
+                            Button(jxText("Disconnect…"),role:.destructive) { confirm = .forget }.disabled(busy)
+                        } else { Toggle(jxText("Sync hourly"),isOn:$automatic) }
                         Spacer()
-                        Button(l.connected ? "Update key" : "Connect and sync",action:connect)
+                        Button(l.connected ? jxText("Update key") : jxText("Connect and sync"),action:connect)
                             .buttonStyle(.borderedProminent).disabled(!canConnect).keyboardShortcut(.defaultAction)
                     }
                     feedback
                     Divider()
                     HStack {
-                        Text("Reading data stays on this Mac.").foregroundStyle(.secondary).font(.callout)
+                        Text(jxText("Reading data stays on this Mac.")).foregroundStyle(.secondary).font(.callout)
                         Spacer()
-                        Button("Remove local data…",role:.destructive) { confirm = .clear }.disabled(busy)
+                        Button(jxText("Remove local data…"),role:.destructive) { confirm = .clear }.disabled(busy)
                     }
                 }.frame(maxWidth:570,alignment:.leading).padding(28).frame(maxWidth:.infinity)
             }
@@ -260,85 +276,118 @@ struct WRPanel: View {
         return VStack(spacing:0) {
             HStack(spacing:12) {
                 VStack(alignment:.leading,spacing:5) {
-                    Text("WeRead").font(.title2.bold())
-                    Text("Saved here · \(stats.books) books  ·  \(stats.finished) finished  ·  \(stats.lines + stats.thoughts) notes")
+                    Text(jxText("WeRead")).font(.title2.bold())
+                    Text(jxText("On this Mac · %1$@ books  ·  %2$@ finished  ·  %3$@ notes", stats.books, stats.finished, stats.lines + stats.thoughts))
                         .monospacedDigit().foregroundStyle(.secondary).help("\(stats.lines) highlights and \(stats.thoughts) thoughts saved on this Mac")
                 }
                 Spacer()
                 if busy {
-                    Button("Stop") { reader.stop() }
+                    Button(jxText("Stop")) { reader.stop() }
                 } else if l.connected {
-                    Button(l.automatic ? "Pause hourly sync" : "Resume hourly sync") { reader.automatic(!l.automatic) }
-                    Button { reader.sync() } label: { Label("Sync now",systemImage:"arrow.clockwise") }
+                    Button(l.automatic ? jxText("Pause hourly sync") : jxText("Resume hourly sync")) { reader.automatic(!l.automatic) }
+                    Button { reader.sync() } label: { Label(jxText("Sync now"),systemImage:"arrow.clockwise") }
                 } else {
-                    Button("Connect WeRead") { reader.configuring = true }.buttonStyle(.borderedProminent)
+                    Button(jxText("Connect WeRead")) { reader.configuring = true }.buttonStyle(.borderedProminent)
                 }
-                Button { reader.configuring = true } label: { Label("Settings",systemImage:"gearshape") }
+                Button { reader.configuring = true } label: { Label(jxText("Settings"),systemImage:"gearshape") }
             }.padding(.horizontal,22).padding(.vertical,16)
             Divider()
             HStack(spacing:0) {
                 VStack(spacing:10) {
                     HStack {
                         Image(systemName:"magnifyingglass").foregroundStyle(.secondary)
-                        TextField("Search books, authors and notes",text:$reader.query).textFieldStyle(.plain)
+                        TextField(jxText("Search books, authors and notes"),text:$reader.query).textFieldStyle(.plain)
                             .focused($searchFocused).accessibilityIdentifier("weread-search")
                         if !reader.query.isEmpty {
-                            Button { reader.query = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain).accessibilityLabel("Clear search")
+                            Button { reader.query = "" } label: { Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain).accessibilityLabel(jxText("Clear search"))
                         }
                     }.padding(8).background(.quaternary,in:RoundedRectangle(cornerRadius:7)).padding(.top,14).padding(.horizontal,14)
                     if reader.filter == 4 {
                         HStack {
-                            Text("Choose a book").font(.headline)
+                            Text(jxText("Choose a book")).font(.headline)
                             Spacer()
-                            Button("Show all") { reader.filter = 0 }.buttonStyle(.borderless).tint(ReaderTheme.tint)
+                            Button(jxText("Show all")) { reader.filter = 0 }.buttonStyle(.borderless).tint(ReaderTheme.tint)
                         }.padding(.horizontal,17)
                     } else {
-                        Picker("Filter books",selection:$reader.filter) {
-                            Text("All").tag(0)
-                            Text("Done").tag(1)
-                            Text("Notes").tag(2)
-                            Text("Tracked").tag(3)
+                        Picker(jxText("Filter books"),selection:$reader.filter) {
+                            Text(jxText("All")).tag(0)
+                            Text(jxText("Finished")).tag(1)
+                            Text(jxText("Notes")).tag(2)
+                            Text(jxText("Tracked")).tag(3)
                         }.pickerStyle(.segmented).labelsHidden().controlSize(.small).padding(.horizontal,14)
                     }
                     bookList(books,chosen?.id)
                     HStack {
-                        Text("\(books.count) books").foregroundStyle(.secondary)
+                        Text(jxText("%1$@ books", books.count)).foregroundStyle(.secondary)
                         Spacer()
-                        Button("Import notes…") { reader.chooseExport() }.buttonStyle(.borderless).tint(ReaderTheme.tint).disabled(busy)
+                        Button(jxText("Import notes…")) { reader.chooseExport() }.buttonStyle(.borderless).tint(ReaderTheme.tint).disabled(busy)
                     }.padding(.horizontal,17).padding(.bottom,14)
                 }.frame(width:292)
                 Divider()
                 if let b = chosen { detail(b).id(b.id) }
                 else {
-                    ContentUnavailableView(busy ? "Updating books" : reader.query.isEmpty && reader.filter == 0 ? "No reading history yet" : "No matching books",
-                                           systemImage:"books.vertical",description:Text(busy ? "You can close this window. Sync will continue." : "Check sync status or change the filters."))
+                    ContentUnavailableView(busy ? jxText("Updating books") : reader.query.isEmpty && reader.filter == 0 ? jxText("No reading history yet") : jxText("No matching books"),
+                                           systemImage:"books.vertical",description:Text(busy ? jxText("You can close this window. Sync will continue.") : jxText("Check sync status or change the filters.")))
                     .frame(maxWidth:.infinity,maxHeight:.infinity)
                 }
             }
             Divider()
-            HStack(spacing:12) {
-                if busy { feedback }
-                else {
-                    if !reader.issue.isEmpty {
-                        feedback
-                    } else {
-                        Circle().fill(l.connected && l.automatic ? ReaderTheme.tint : .secondary).frame(width:7,height:7)
-                        Text(!l.connected ? "On this Mac" : l.automatic ? "Hourly sync" : "Automatic sync paused")
-                        if l.lastSync > 0 { Text("Last sync " + wrDate(l.lastSync,time:true)).foregroundStyle(.secondary) }
+            syncFooter
+        }
+    }
+    private var syncFooter: some View {
+        let years = l.failedYears
+        let due = WRReader.due(l,now:Int(Date().timeIntervalSince1970))
+        return VStack(alignment:.leading,spacing:8) {
+            if busy { feedback }
+            else {
+                HStack(spacing:10) {
+                    if due || !reader.issue.isEmpty {
+                        Image(systemName:"exclamationmark.triangle").foregroundStyle(.orange)
                     }
-                    Spacer(minLength: 4)
+                    Text(!l.connected ? jxText("On this Mac") : !l.automatic ? jxText("Auto sync paused") :
+                         due ? jxText("Hourly sync due") : l.bulk ? jxText("Hourly · All notes") : jxText("Hourly · Books + tracked notes"))
+                    if l.lastSync > 0 {
+                        Text(jxText("Last full sync ") + wrDate(l.lastSync,time:true)).foregroundStyle(.secondary)
+                    } else if l.connected { Text(jxText("No full sync yet")).foregroundStyle(.secondary) }
+                    Spacer(minLength:4)
                     if stats.waiting > 0 && l.connected {
-                        Button("Choose books (\(stats.waiting))") {
+                        Button(stats.waiting == 1 ? jxText("1 book pending") : jxText("%1$@ books pending", stats.waiting)) {
                             reader.query = ""
                             reader.filter = 4
-                        }.buttonStyle(.borderless).tint(ReaderTheme.tint).fixedSize()
-                            .help("These books have notes on WeRead. Choose one to download its notes.")
+                        }.buttonStyle(.borderless).fixedSize()
+                            .help(jxText("These books have notes on WeRead. Choose one to download its notes."))
                     }
-                    if stats.unknown > 0 { Text("\(stats.unknown) titles missing").foregroundStyle(.orange) }
-                    if reader.issue.isEmpty && !reader.progress.isEmpty { Text(reader.progress).lineLimit(1).foregroundStyle(.secondary).help(reader.progress) }
                 }
-            }.font(.callout).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,20).padding(.vertical,11)
-        }
+                if !years.isEmpty && l.connected {
+                    HStack {
+                        let list = years.map(String.init).joined(separator:", ")
+                        Text(jxText("%1$@ incomplete · Other years kept", list)).lineLimit(1).help(l.syncIssue)
+                        if years.count == 1, let code = l.pendingYears?[list]?.code {
+                            Text(WRFailure.remote(code).codeSuffix).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if years.count == 1, let y = years.first {
+                            Button(jxText("Retry %1$@", y)) { reader.sync(retryYear:y) }
+                        } else {
+                            Menu(jxText("Retry a year")) {
+                                ForEach(years,id:\.self) { y in
+                                    Button(jxText("Retry %1$@", y)) { reader.sync(retryYear:y) }
+                                }
+                            }.fixedSize()
+                        }
+                    }
+                }
+                let detail = reader.issue == l.syncIssue && l.connected ? l.error : reader.issue
+                if !detail.isEmpty { Text(detail).lineLimit(2).help(detail).textSelection(.enabled) }
+                else if stats.unknown > 0 { Text(jxText("%1$@ titles missing", stats.unknown)).foregroundStyle(.secondary) }
+                else if !reader.progress.isEmpty && years.isEmpty { Text(reader.progress).lineLimit(1).foregroundStyle(.secondary) }
+            }
+        }.font(.callout).frame(maxWidth:.infinity,alignment:.leading).padding(.horizontal,20).padding(.vertical,11)
+    }
+    private func yearStatus(_ book: WRBook) -> String {
+        let stale = l.failedYears.filter { book.years.contains($0) }.map(String.init).joined(separator:", ")
+        return stale.isEmpty ? "" : jxText("Cached · %1$@", stale)
     }
     private func bookList(_ books: [WRBook], _ selected: String?) -> some View {
         ScrollViewReader { proxy in
@@ -347,7 +396,7 @@ struct WRPanel: View {
                     ForEach(books) { book in
                         let active = book.id == selected
                         let time = book.years.max().map { String($0) + " · " } ?? ""
-                        let marker = book.notes.isEmpty ? (book.remote > 0 ? "Notes pending" : book.author) : "\(book.notes.count) saved"
+                        let marker = book.notes.isEmpty ? (book.remote > 0 ? jxText("Notes pending") : jxText("No notes")) : (book.notes.count == 1 ? jxText("1 note") : jxText("%1$@ notes", book.notes.count))
                         Button {
                             reader.selected = book.id
                             noteType = 0
@@ -356,9 +405,13 @@ struct WRPanel: View {
                                 HStack(spacing:5) {
                                     Text(book.display).font(.system(size:14,weight:active ? .semibold : .medium)).lineLimit(1)
                                     Spacer(minLength:0)
+                                    if !yearStatus(book).isEmpty {
+                                        Image(systemName:"clock").font(.caption).foregroundStyle(.secondary)
+                                            .accessibilityLabel(yearStatus(book)).help(yearStatus(book))
+                                    }
                                     if book.tracked || (l.bulk && book.remote > 0) {
-                                        Image(systemName:"bookmark.fill").font(.caption).foregroundStyle(ReaderTheme.tint)
-                                            .accessibilityLabel("Tracking")
+                                        Image(systemName:"bookmark.fill").font(.caption).foregroundStyle(.secondary)
+                                            .accessibilityLabel(jxText("Tracking"))
                                     }
                                 }
                                 Text([time + book.state,marker].filter { !$0.isEmpty }.joined(separator:"  /  "))
@@ -401,37 +454,37 @@ struct WRPanel: View {
                 VStack(alignment:.leading,spacing:7) {
                     Text(book.display).font(.system(size:23,weight:.semibold,design:.serif)).lineLimit(3).textSelection(.enabled)
                     if !book.author.isEmpty { Text(book.author).foregroundStyle(.secondary).lineLimit(2).textSelection(.enabled) }
-                    Text([book.state,book.yearLabel].filter { !$0.isEmpty }.joined(separator:"  ·  ")).font(.callout).foregroundStyle(ReaderTheme.tint)
+                    Text([book.state,book.yearLabel,yearStatus(book)].filter { !$0.isEmpty }.joined(separator:"  ·  ")).font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer(minLength:0)
                 if l.connected {
                     if followed {
                         Menu {
-                            Button("Sync this book again") { reader.sync(only:book.id) }
-                            if book.tracked && !l.bulk { Button("Stop tracking this book") { reader.untrack(book.id) } }
-                        } label: { Label("Tracking",systemImage:"checkmark") }.fixedSize().disabled(busy)
+                            Button(jxText("Sync this book again")) { reader.sync(only:book.id) }
+                            if book.tracked && !l.bulk { Button(jxText("Stop tracking this book")) { reader.untrack(book.id) } }
+                        } label: { Label(jxText("Tracking"),systemImage:"checkmark") }.fixedSize().disabled(busy)
                     } else {
-                        Button("Sync this book") { reader.sync(only:book.id) }.buttonStyle(.borderedProminent).disabled(busy)
+                        Button(jxText("Sync this book")) { reader.sync(only:book.id) }.buttonStyle(.borderedProminent).disabled(busy)
                     }
                 }
             }
             if book.remote > 0 && book.notes.isEmpty && !followed {
-                Text("On WeRead · \(book.lines) highlights and \(book.thoughts) thoughts").font(.callout).foregroundStyle(.secondary)
+                Text(jxText("On WeRead · %1$@ highlights and %2$@ thoughts", book.lines, book.thoughts)).font(.callout).foregroundStyle(.secondary)
             }
             HStack {
-                Picker("Note type",selection:$noteType) {
-                    Text("All").tag(0); Text("Highlights").tag(1); Text("Thoughts").tag(2)
+                Picker(jxText("Note type"),selection:$noteType) {
+                    Text(jxText("All")).tag(0); Text(jxText("Highlights")).tag(1); Text(jxText("Thoughts")).tag(2)
                 }.labelsHidden().pickerStyle(.segmented).fixedSize()
                 Spacer()
-                Text("\(rows.count) " + (filterNotes ? "matches" : "saved")).foregroundStyle(.secondary)
+                Text(filterNotes ? (rows.count == 1 ? jxText("1 match") : jxText("%1$@ matches",rows.count)) : (rows.count == 1 ? jxText("1 note") : jxText("%1$@ notes",rows.count))).foregroundStyle(.secondary)
             }
             Divider()
             if rows.isEmpty {
                 VStack(spacing:12) {
                     Image(systemName:book.remote > 0 ? "text.book.closed" : "highlighter").font(.system(size:30,weight:.light)).foregroundStyle(ReaderTheme.tint)
-                    Text(!book.notes.isEmpty ? "No matching notes in this category" : book.remote > 0 && !followed ? "Notes haven’t been imported" : "No text notes yet").font(.headline)
+                    Text(!book.notes.isEmpty ? jxText("No matching notes in this category") : book.remote > 0 && !followed ? jxText("Notes haven’t been imported") : jxText("No text notes yet")).font(.headline)
                     if book.notes.isEmpty {
-                        Text(!l.connected ? "Connect WeRead or import a notes file." : followed ? "Updates will be checked on the next sync." : "Choose Sync this book to get this book’s highlights and thoughts.\nFuture syncs will check for changes.")
+                        Text(!l.connected ? jxText("Connect WeRead or import a notes file.") : followed ? jxText("Updates will be checked on the next sync.") : jxText("Choose Sync this book to get this book’s highlights and thoughts.\nFuture syncs will check for changes."))
                             .foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(4)
                     }
                 }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -441,11 +494,23 @@ struct WRPanel: View {
                         ForEach(rows) { n in
                             VStack(alignment:.leading,spacing:10) {
                                 HStack {
-                                    Label(n.thought ? "Thought" : "Highlight",systemImage:n.thought ? "bubble.left" : "highlighter")
-                                        .foregroundStyle(n.thought ? ReaderTheme.tint : Color.secondary)
+                                    Label(n.thought ? jxText("Thought") : jxText("Highlight"),systemImage:n.thought ? "bubble.left" : "highlighter")
+                                        .foregroundStyle(.secondary)
                                     marked(n.chapter, term: term).lineLimit(1).foregroundStyle(.secondary)
                                     Spacer()
                                     Text(wrDate(n.created)).foregroundStyle(.secondary)
+                                    if !book.title.isEmpty && (!n.thought || !n.quote.isEmpty) {
+                                        Button(copiedNote == n.id ? jxText("Copied") : jxText("Copy quote")) {
+                                            guard let latest = l.books[book.id], let text = n.citation(in:latest),
+                                                  SourceCitation.write(text,to:.general) else { NSSound.beep(); return }
+                                            copiedNote = n.id
+                                        }.buttonStyle(.borderless).fixedSize().help(jxText("Copy the passage and book details as Markdown"))
+                                            .task(id:copiedNote) {
+                                                guard copiedNote == n.id else { return }
+                                                try? await Task.sleep(for:.seconds(1.5))
+                                                if !Task.isCancelled { copiedNote = nil }
+                                            }
+                                    }
                                 }.font(.callout)
                                 if !n.quote.isEmpty {
                                     marked(n.quote, term: term).foregroundStyle(.secondary).lineSpacing(4).padding(.leading,12)

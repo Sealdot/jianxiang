@@ -72,9 +72,9 @@ private final class VaultPublishAuthorization: @unchecked Sendable {
         task.resume()
         guard completed.wait(timeout: .now() + request.timeoutInterval + 1) == .success else {
             task.cancel()
-            throw LocalFailure("Device approval is missing. The archive request is still pending.")
+            throw LocalFailure(jxText("Device approval is missing. The archive request is still pending."))
         }
-        guard approved else { throw LocalFailure("Device or vault access expired. Archiving stopped.") }
+        guard approved else { throw LocalFailure(jxText("Device or vault access expired. Archiving stopped.")) }
     }
 }
 
@@ -126,7 +126,7 @@ final class KnowledgeVault {
         Task { @MainActor in
             defer { busy = false }
             do { try await action() }
-            catch { message("Archive incomplete", error.localizedDescription) }
+            catch { message(jxText("Archive incomplete"), error.localizedDescription) }
         }
     }
 
@@ -134,7 +134,7 @@ final class KnowledgeVault {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: jxText("OK"))
         alert.runModal()
     }
 
@@ -164,7 +164,7 @@ final class KnowledgeVault {
     private func location(_ url: URL) throws -> (UInt64, UInt64) {
         var st = stat()
         guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFDIR else {
-            throw LocalFailure("Choose the vault folder itself.")
+            throw LocalFailure(jxText("Choose the vault folder itself."))
         }
         return (UInt64(UInt32(bitPattern: st.st_dev)), UInt64(st.st_ino))
     }
@@ -175,9 +175,9 @@ final class KnowledgeVault {
         let url = try URL(resolvingBookmarkData: binding.bookmark, options: options, relativeTo: nil, bookmarkDataIsStale: &stale)
         let started = binding.scoped && url.startAccessingSecurityScopedResource()
         do {
-            guard !binding.scoped || started else { throw LocalFailure("Folder access expired. Choose the vault again.") }
+            guard !binding.scoped || started else { throw LocalFailure(jxText("Folder access expired. Choose the vault again.")) }
             guard !stale, try location(url) == (binding.volume, binding.inode) else {
-                throw LocalFailure("Folder access changed. Choose the vault again.")
+                throw LocalFailure(jxText("Folder access changed. Choose the vault again."))
             }
             return (url, started)
         } catch {
@@ -193,8 +193,8 @@ final class KnowledgeVault {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.prompt = "Allow access"
-        panel.message = "Choose an Obsidian vault. Once you confirm, Jianxiang saves your Markdown note and the selected files in a folder named Jianxiang Archive."
+        panel.prompt = jxText("Allow access")
+        panel.message = jxText("Choose an Obsidian vault. Once you confirm, Jianxiang saves your Markdown note and the selected files in a folder named Jianxiang Archive.")
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let (volume, inode) = try location(url)
         let existing = try bindings().first { $0.volume == volume && $0.inode == inode && $0.localLibrary == local }
@@ -217,7 +217,7 @@ final class KnowledgeVault {
         try requireCurrent(connection)
         try save(binding)
         guard let identity = connection.identity, !connection.key.isEmpty else {
-            message("Local vault connected", binding.name)
+            message(jxText("Local vault connected"), binding.name)
             return
         }
         let body: [String: Any] = ["vault": binding.vault, "name": binding.name, "subdir": ""]
@@ -225,26 +225,26 @@ final class KnowledgeVault {
             let data = try await api("api/knowledge/targets/obsidian", connection: connection, method: "POST", body: body)
             let scope = try JSONDecoder().decode(VaultScope.self, from: data)
             let state = try JSONDecoder().decode(VaultServerStatus.self, from: data)
-            guard state.status == "active" else { throw LocalFailure("The server revoked this destination. Reconnect it in Settings.") }
+            guard state.status == "active" else { throw LocalFailure(jxText("The server revoked this destination. Reconnect it in Settings.")) }
             guard scope.vault == binding.vault, scope.libraryId == identity.libraryId,
                   scope.serverInstanceId == identity.serverInstanceId, !scope.device.isEmpty else {
-                throw LocalFailure("The archive destination belongs to a different device or library.")
+                throw LocalFailure(jxText("The archive destination belongs to a different device or library."))
             }
             try requireCurrent(connection)
             binding.remote = scope
             try save(binding)
-            message("Archive destination connected", binding.name + " · This Mac, web and iPhone")
+            message(jxText("Archive destination connected"), binding.name + jxText(" · This Mac, web and iPhone"))
         } catch {
-            message("Local vault connected", "The web and iPhone apps cannot access this destination yet. Reconnect and choose the same folder again.\n" + error.localizedDescription)
+            message(jxText("Local vault connected"), jxText("The web and iPhone apps cannot access this destination yet. Reconnect and choose the same folder again.\n") + error.localizedDescription)
         }
     }
 
     private func requireCurrent(_ connection: Connection) throws {
-        guard Connection.current.revision == connection.revision else { throw LocalFailure("The active library or device authorization changed.") }
+        guard Connection.current.revision == connection.revision else { throw LocalFailure(jxText("The active library or device authorization changed.")) }
     }
 
     private func request(_ path: String, connection: Connection, method: String = "GET", body: [String: Any]? = nil) throws -> URLRequest {
-        guard let identity = connection.identity, !connection.key.isEmpty else { throw LocalFailure("Connect to a library to review its pending requests.") }
+        guard let identity = connection.identity, !connection.key.isEmpty else { throw LocalFailure(jxText("Connect to a library to review its pending requests.")) }
         try requireCurrent(connection)
         var req = URLRequest(url: try connection.endpoint().appendingPathComponent(path), timeoutInterval: 30)
         req.httpMethod = method
@@ -264,7 +264,7 @@ final class KnowledgeVault {
         try requireCurrent(connection)
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
-            let detail = (try? JSONDecoder().decode(VaultServerError.self, from: data))?.detail ?? "Server returned \(code)."
+            let detail = (try? JSONDecoder().decode(VaultServerError.self, from: data))?.detail ?? jxText("Server returned %1$@.", code)
             throw LocalFailure(detail)
         }
         return data
@@ -272,7 +272,7 @@ final class KnowledgeVault {
 
     private func object<T: Encodable>(_ value: T) throws -> [String: Any] {
         guard let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as? [String: Any] else {
-            throw LocalFailure("Invalid archive receipt.")
+            throw LocalFailure(jxText("Invalid archive receipt."))
         }
         return json
     }
@@ -282,8 +282,8 @@ final class KnowledgeVault {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        alert.addButton(withTitle: "Archive")
-        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: jxText("Archive"))
+        alert.addButton(withTitle: jxText("Cancel"))
         let width: CGFloat = 490
         let height = CGFloat(max(entries.count, 1)) * 26 + 8
         let list = NSView(frame: NSRect(x: 0, y: 0, width: width, height: height))
@@ -306,10 +306,10 @@ final class KnowledgeVault {
         var picker: NSPopUpButton?
         if !targets.isEmpty {
             let p = NSPopUpButton(frame: NSRect(x: 0, y: scroll.frame.height + 5, width: width, height: 30), pullsDown: false)
-            p.setAccessibilityLabel("Destination vault")
+            p.setAccessibilityLabel(jxText("Destination vault"))
             for b in targets { p.addItem(withTitle: b.name + " · " + b.vault.prefix(8)) }
             if targets.count > 1 {
-                p.insertItem(withTitle: "Choose a vault", at: 0)
+                p.insertItem(withTitle: jxText("Choose a vault"), at: 0)
                 p.item(at: 0)?.isEnabled = false
                 p.selectItem(at: 0)
             }
@@ -321,7 +321,7 @@ final class KnowledgeVault {
         var binding: VaultBinding?
         if let picker {
             let index = picker.indexOfSelectedItem - (targets.count > 1 ? 1 : 0)
-            guard targets.indices.contains(index) else { message("Nothing archived", "Choose a destination vault."); return nil }
+            guard targets.indices.contains(index) else { message(jxText("Nothing archived"), jxText("Choose a destination vault.")); return nil }
             binding = targets[index]
         }
         return (Set(buttons.indices.filter { buttons[$0].state == .on }), binding)
@@ -360,7 +360,7 @@ final class KnowledgeVault {
         if prior == .local { return nil }
         guard let scope = binding.remote, !connection.key.isEmpty, let identity = connection.identity,
               identity.libraryId == scope.libraryId, identity.serverInstanceId == scope.serverInstanceId else {
-            if prior == .paired { throw LocalFailure("Reconnect to your paired library to verify this archive.") }
+            if prior == .paired { throw LocalFailure(jxText("Reconnect to your paired library to verify this archive.")) }
             return nil
         }
         let record = source.record
@@ -381,7 +381,7 @@ final class KnowledgeVault {
             return nil
         }
         guard let row = preview.records.first else {
-            if prior == .paired { throw LocalFailure("The library could not find this archive. Check your connection.") }
+            if prior == .paired { throw LocalFailure(jxText("The library could not find this archive. Check your connection.")) }
             return nil
         }
         var words: [String] = [], links: [String] = [], files: [String] = [], clue = ""
@@ -392,29 +392,29 @@ final class KnowledgeVault {
             case .link(let value): links.append(value)
             case .file(let url, let expected):
                 let actual = try KnowledgeVaultWriter.hashFile(url)
-                if let expected, expected != actual { throw LocalFailure("The local file has changed since you saved it.") }
+                if let expected, expected != actual { throw LocalFailure(jxText("The local file has changed since you saved it.")) }
                 files.append(actual + "|" + part.label)
             }
         }
         guard row.source == record.source, row.words.map(\.text).sorted() == words.sorted(),
               row.links.sorted() == links.sorted(), row.clue == clue,
-              row.attachments.map({ $0.digest + "|" + ($0.filename ?? "Original") }).sorted() == files.sorted() else {
-            throw LocalFailure("The synced version differs from this selection. Preview the record again before archiving.")
+              row.attachments.map({ $0.digest + "|" + ($0.filename ?? jxText("Original")) }).sorted() == files.sorted() else {
+            throw LocalFailure(jxText("The synced version differs from this selection. Preview the record again before archiving."))
         }
         try KnowledgeVaultRoute.reserve(.paired, root: route, record: record.id)
         body["previewHash"] = preview.previewHash
         let job = try JSONDecoder().decode(PairedJob.self, from:
             await api("api/knowledge/archive", connection: connection, method: "POST", body: body))
-        guard let op = job.operations.first(where: { $0.target == scope.target }) else { throw LocalFailure("Could not find the archive request for this destination.") }
-        if op.status == "succeeded", let location = op.remote_ref { return "Already archived · " + location }
+        guard let op = job.operations.first(where: { $0.target == scope.target }) else { throw LocalFailure(jxText("Could not find the archive request for this destination.")) }
+        if op.status == "succeeded", let location = op.remote_ref { return jxText("Already archived · ") + location }
         guard ["pending", "running"].contains(op.status) else {
-            throw LocalFailure("This archive needs review. Open the destination receipt on the web or iPhone.")
+            throw LocalFailure(jxText("This archive needs review. Open the destination receipt on the web or iPhone."))
         }
         let tasks = try JSONDecoder().decode([VaultTask].self, from: await api("api/knowledge/tasks", connection: connection))
         guard let task = tasks.first(where: { $0.id == op.id && $0.scope == scope }) else {
-            throw LocalFailure("The server accepted the request. Continue in Pending archives.")
+            throw LocalFailure(jxText("The server accepted the request. Continue in Pending archives."))
         }
-        return "Verified · " + (try await execute(task, binding: binding, connection: connection))
+        return jxText("Verified · ") + (try await execute(task, binding: binding, connection: connection))
     }
 
     private func archiveLocal(_ ids: [String]) async throws {
@@ -423,20 +423,20 @@ final class KnowledgeVault {
         let store = try LocalStore.open()
         let local = localScope(store, connection)
         let available = try bindings().filter { $0.localLibrary == local }
-        guard !available.isEmpty else { throw LocalFailure("Choose a vault that this library can access.") }
+        guard !available.isEmpty else { throw LocalFailure(jxText("Choose a vault that this library can access.")) }
         var seen = Set<String>()
         let records = try ids.filter { seen.insert($0).inserted }.map { try VaultRecordSelection(id: $0, store: store) }
         let entries = records.enumerated().flatMap { index, record in
             record.parts.map { (row: index, part: $0) }
         }
-        guard !entries.isEmpty else { throw LocalFailure("The selected records contain nothing to archive.") }
+        guard !entries.isEmpty else { throw LocalFailure(jxText("The selected records contain nothing to archive.")) }
         let labels = entries.map { entry in
             (text: "\(entry.row + 1) · \(entry.part.preview)", selected: entry.part.initiallySelected)
         }
-        let detail = "The archive keeps your selection, record ID, capture time and source. Synced records also include library tags. Changes to the selection or files create a new version."
-        guard let (indices, choice) = select(labels, targets: available, title: "Choose what to archive", detail: detail),
+        let detail = jxText("The archive keeps your selection, record ID, capture time and source. Synced records also include library tags. Changes to the selection or files create a new version.")
+        guard let (indices, choice) = select(labels, targets: available, title: jxText("Choose what to archive"), detail: detail),
               let binding = choice else { return }
-        guard !indices.isEmpty else { message("Nothing archived", "No content selected."); return }
+        guard !indices.isEmpty else { message(jxText("Nothing archived"), jxText("No content selected.")); return }
         try requireCurrent(connection)
         let (root, scoped) = try access(binding)
         defer { if scoped { root.stopAccessingSecurityScopedResource() } }
@@ -456,12 +456,12 @@ final class KnowledgeVault {
                     try KnowledgeVaultRoute.reserve(.local, root: route, record: source.record.id)
                     return try KnowledgeVaultWriter.publish(root: root, journalDirectory: journal, operation: package.operation,
                         noteName: package.noteName, markdown: package.markdown, originals: package.files) {
-                        guard Connection.current.revision == connection.revision else { throw LocalFailure("The active library changed during archiving.") }
+                        guard Connection.current.revision == connection.revision else { throw LocalFailure(jxText("The active library changed during archiving.")) }
                     }
                 }.value
-                results.append("Verified · " + proof.note.path)
+                results.append(jxText("Verified · ") + proof.note.path)
             } catch {
-                results.append("Incomplete · \(source.record.id) · " + error.localizedDescription)
+                results.append(jxText("Incomplete · %1$@ · ", source.record.id) + error.localizedDescription)
             }
         }
         message(binding.name, results.joined(separator: "\n"))
@@ -471,34 +471,34 @@ final class KnowledgeVault {
         let connection = Connection.current
         let local = localScope(try LocalStore.open(), connection)
         let tasks = try JSONDecoder().decode([VaultTask].self, from: await api("api/knowledge/tasks", connection: connection))
-        guard !tasks.isEmpty else { message("Pending archives", "This device has no pending archives."); return }
+        guard !tasks.isEmpty else { message(jxText("Pending archives"), jxText("This device has no pending archives.")); return }
         let targets = try bindings().filter { $0.localLibrary == local }
         let matched = tasks.compactMap { task -> (VaultTask, VaultBinding)? in
             guard let b = targets.first(where: { $0.remote == task.scope && $0.vault == task.scope.vault }) else { return nil }
             return (task, b)
         }
-        guard !matched.isEmpty else { throw LocalFailure("The library needs access to the destination. Choose its vault again.") }
-        let entries = matched.map { (text: "\($0.1.name) · \($0.0.note_name) · \($0.0.attachments.count) files", selected: true) }
-        guard let (indices, _) = select(entries, title: "Run approved archives", detail: "You approved these items individually on the web or iPhone. Each request writes only to the vault shown.") else { return }
+        guard !matched.isEmpty else { throw LocalFailure(jxText("The library needs access to the destination. Choose its vault again.")) }
+        let entries = matched.map { (text: jxText("%1$@ · %2$@ · %3$@ files", $0.1.name, $0.0.note_name, $0.0.attachments.count), selected: true) }
+        guard let (indices, _) = select(entries, title: jxText("Run approved archives"), detail: jxText("You approved these items individually on the web or iPhone. Each request writes only to the vault shown.")) else { return }
         var results: [String] = []
         for index in indices.sorted() {
             let (task, binding) = matched[index]
             do {
                 let path = try await execute(task, binding: binding, connection: connection)
-                results.append("Verified · \(binding.name)/\(path)")
+                results.append(jxText("Verified · %1$@/%2$@", binding.name, path))
             } catch {
-                results.append("Incomplete · \(binding.name)/\(task.note_name) · " + error.localizedDescription)
+                results.append(jxText("Incomplete · %1$@/%2$@ · ", binding.name, task.note_name) + error.localizedDescription)
             }
         }
-        if tasks.count > matched.count { results.append("Vault access must be renewed for \(tasks.count - matched.count) other requests.") }
-        message("Archive results", results.isEmpty ? "No requests selected." : results.joined(separator: "\n"))
+        if tasks.count > matched.count { results.append(jxText("Vault access must be renewed for %1$@ other requests.", tasks.count - matched.count)) }
+        message(jxText("Archive results"), results.isEmpty ? jxText("No requests selected.") : results.joined(separator: "\n"))
     }
 
     private func execute(_ task: VaultTask, binding: VaultBinding, connection: Connection) async throws -> String {
         guard let identity = connection.identity, identity.libraryId == task.scope.libraryId,
               identity.serverInstanceId == task.scope.serverInstanceId, binding.remote == task.scope,
               binding.vault == task.scope.vault, UUID(uuidString: task.id)?.uuidString.lowercased() == task.id else {
-            throw LocalFailure("This request does not match the current library, device or vault authorization.")
+            throw LocalFailure(jxText("This request does not match the current library, device or vault authorization."))
         }
         let store = try LocalStore.open()
         let archiveRoute = try routeFolder(binding, store: store)
@@ -508,7 +508,7 @@ final class KnowledgeVault {
             let data = try await api(route + "/claim", connection: connection, method: "POST", body: scope)
             guard try JSONDecoder().decode(VaultClaim.self, from: data).claimed,
                   try JSONDecoder().decode(VaultScope.self, from: data) == task.scope else {
-                throw LocalFailure("The request or destination changed. Reload the archive receipt.")
+                throw LocalFailure(jxText("The request or destination changed. Reload the archive receipt."))
             }
         }
         try await claim()
@@ -522,17 +522,17 @@ final class KnowledgeVault {
             var pieces: [VaultOriginal] = []
             for file in task.attachments {
                 guard file.digest.utf8.count == 64, file.digest.allSatisfy({ "0123456789abcdef".contains($0) }) else {
-                    throw LocalFailure("Invalid file checksum.")
+                    throw LocalFailure(jxText("Invalid file checksum."))
                 }
                 let req = try request(route + "/files/" + file.digest, connection: connection)
                 let (download, response) = try await session.download(for: req)
                 defer { try? fm.removeItem(at: download) }
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LocalFailure("Could not retrieve the selected file.") }
+                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw LocalFailure(jxText("Could not retrieve the selected file.")) }
                 try requireCurrent(connection)
                 let local = temp.appendingPathComponent(UUID().uuidString)
                 try fm.moveItem(at: download, to: local)
                 let prefix = KnowledgeVaultWriter.folder + "/" + task.id + "/"
-                guard file.path.hasPrefix(prefix + "attachments/") else { throw LocalFailure("The archive path does not match this request.") }
+                guard file.path.hasPrefix(prefix + "attachments/") else { throw LocalFailure(jxText("The archive path does not match this request.")) }
                 let relative = String(file.path.dropFirst(prefix.count))
                 pieces.append(.init(path: relative, digest: file.digest, size: file.size, source: local))
             }
@@ -545,16 +545,16 @@ final class KnowledgeVault {
             let proof = try await Task.detached(priority: .utility) {
                 try KnowledgeVaultWriter.publish(root: root, journalDirectory: journal, operation: task.id,
                                                   noteName: task.note_name, markdown: task.markdown, originals: originals) {
-                    guard Connection.current.revision == connection.revision else { throw LocalFailure("The library changed during archiving.") }
+                    guard Connection.current.revision == connection.revision else { throw LocalFailure(jxText("The library changed during archiving.")) }
                     try VaultPublishAuthorization().check(authorization, using: transport, expected: task.scope)
-                    guard Connection.current.revision == connection.revision else { throw LocalFailure("The library changed during archiving.") }
+                    guard Connection.current.revision == connection.revision else { throw LocalFailure(jxText("The library changed during archiving.")) }
                 }
             }.value
             published = true
             let body = try scope.merging(object(proof)) { current, _ in current }
             let data = try await api(route + "/receipt", connection: connection, method: "POST", body: body)
             guard try JSONDecoder().decode(VaultServerStatus.self, from: data).status == "succeeded" else {
-                throw LocalFailure("Files written. Waiting for the server to verify all content.")
+                throw LocalFailure(jxText("Files written. Waiting for the server to verify all content."))
             }
             return proof.note.path
         } catch {

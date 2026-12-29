@@ -158,9 +158,19 @@ enum WeChatAcceptance {
         up?.performClick(nil)
         try await Task.sleep(for:.milliseconds(250))
         try expect(mainText.visibleRect.minY < 1 && up?.isHidden == true, "return to top")
-        let (_,foundText) = mount("第99段")
+        let (foundView,foundText) = mount("第99段")
         try await Task.sleep(for:.milliseconds(260))
         try expect((foundText.string as NSString).substring(with:foundText.selectedRange()) == "第99段" && foundText.visibleRect.minY > 500, "locate matching text")
+        let quote = foundView.citationMarkdown() ?? ""
+        try expect(quote.hasPrefix("> 第99段\n\n") && quote.contains("[长文阅读](<https://mp.weixin.qq.com/s/Long-Test>)") &&
+                   quote.contains("测试") && quote.contains(RecordLabels.localTime(longRow.capturedAt)), "selected source with date")
+        let privateBoard = NSPasteboard.withUniqueName()
+        defer { privateBoard.releaseGlobally() }
+        try expect(SourceCitation.write(quote,to:privateBoard) && privateBoard.string(forType:.string) == quote, "isolated Markdown copy")
+        foundText.selectAll(nil)
+        try expect(foundView.citationMarkdown() == nil, "reject header mixed into quote")
+        let escaped = SourceCitation.markdown("🍂\n![[embed]]",title:"[page]",metadata:[]) ?? ""
+        try expect(escaped.contains("> 🍂\n> \\!\\[\\[embed\\]\\]") && !escaped.contains("[page]"), "escape embedded markup")
         let list = QuickFindView(store:store)
         let timeline = TimelineWindow(timeline:list)
         try await Task.sleep(for:.milliseconds(300))
@@ -168,10 +178,41 @@ enum WeChatAcceptance {
         try expect(table.numberOfRows == 2, "timeline loaded")
         table.selectRowIndexes(IndexSet(integer:1),byExtendingSelection:false)
         try await Task.sleep(for:.milliseconds(10))
-        _ = try store.thought("临时记录")
+        let recent = try store.thought("临时记录")
         NotificationCenter.default.post(name:Notification.Name("JXTimelineRefresh"), object:nil)
         try await Task.sleep(for:.milliseconds(300))
         try expect(table.selectedRow == 2 && table.numberOfRows == 3 && !timeline.isVisible, "selection follows record after refresh")
+        func control(_ id:String) -> NSView {
+            list.subviews.first { $0.accessibilityIdentifier() == id }!
+        }
+        let q = control("find-query") as! NSSearchField
+        let open = control("find-open") as! NSButton
+        let clear = control("timeline-clear") as! NSButton
+        let message = control("timeline-receipt") as! NSTextField
+        let stars = control("find-starred") as! NSButton
+        q.stringValue = "第99段"
+        list.controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:q))
+        list.didCapture(recent,in:store)
+        try await Task.sleep(for:.milliseconds(300))
+        try expect(!open.isEnabled && table.numberOfRows == 1 && clear.title == "Clear search" &&
+                   message.stringValue == "Saved · Outside this search", "search-only receipt and no stale open")
+        stars.performClick(nil)
+        try await Task.sleep(for:.milliseconds(300))
+        try expect(clear.title == "Clear both" && !message.isHidden, "combined receipt")
+        q.stringValue = ""
+        list.controlTextDidChange(Notification(name:NSControl.textDidChangeNotification,object:q))
+        try await Task.sleep(for:.milliseconds(500))
+        try expect(clear.title == "Clear filters" && message.stringValue == "Saved · Hidden by filters", "filters-only receipt")
+        clear.performClick(nil)
+        try await Task.sleep(for:.milliseconds(300))
+        try expect(message.isHidden && table.numberOfRows == 3 && stars.state == .off, "one click shows latest capture")
+        table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false)
+        try expect(open.isEnabled, "highlight enables open")
+        let changed = WeChatArticle(title:longPage.title,account:longPage.account,body:"updated")
+        foundText.setSelectedRange((foundText.string as NSString).range(of:"第99段"))
+        try JSONEncoder().encode(IndexedLink.Entry(url:longLink.url,article:changed)).write(to:longLink.file)
+        try expect(foundView.citationMarkdown() == nil, "reject a stale page")
+        try JSONEncoder().encode(IndexedLink.Entry(url:longLink.url,article:longPage)).write(to:longLink.file)
         let hit = try LocalSearch.search(reopened, query:"").first { $0.id == row.id }!
         try expect(hit.summary == page.title && hit.kindLabel == "WeChat article", "timeline title")
         try expect(hit.caption.contains(page.account) && hit.starred && hit.category == .plan, "caption, manual state")

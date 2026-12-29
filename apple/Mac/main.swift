@@ -20,8 +20,8 @@ enum PostSave {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
-    private let state = NSMenuItem(title: "Local queue", action: nil, keyEquivalent: "")
-    private let hotkeyState = NSMenuItem(title: "Shortcut", action: nil, keyEquivalent: "")
+    private let state = NSMenuItem(title: jxText("Local queue"), action: nil, keyEquivalent: "")
+    private let hotkeyState = NSMenuItem(title: jxText("Shortcut"), action: nil, keyEquivalent: "")
     private var connectItem: NSMenuItem?
     private var menu: NSMenu?
     private var shortcut: HotKey?
@@ -47,14 +47,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KnowledgeVault.shared.start()
         WRReader.shared.start()
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let image = NSImage(named: "MenuMark") ?? NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: "Jianxiang") {
+        if let image = NSImage(named: "MenuMark") ?? NSImage(systemSymbolName: "text.book.closed", accessibilityDescription: jxText("Jianxiang")) {
             item.button?.image = image
         } else {
-            item.button?.title = "Jianxiang"
+            item.button?.title = jxText("Jianxiang")
         }
-        item.button?.toolTip = "Jianxiang · Click to write, right-click for options"
+        item.button?.toolTip = jxText("Jianxiang · Click to write, right-click for options")
         item.button?.imagePosition = .imageLeading
-        item.button?.setAccessibilityLabel("Jianxiang")
+        item.button?.setAccessibilityLabel(jxText("Jianxiang"))
         item.button?.setAccessibilityIdentifier("jx-menu-capture")
         item.button?.target = self
         item.button?.action = #selector(statusClicked)
@@ -69,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         do {
             shortcut = try HotKey(defaults: MacRuntimeProfile.preferences) { [weak self] in self?.present() }
-            hotkeyState.title = "Shortcut: " + (shortcut?.spec.displayName ?? "Off")
+            hotkeyState.title = jxText("Shortcut: ") + (shortcut?.spec.displayName ?? jxText("Off"))
         } catch {
             hotkeyState.title = error.localizedDescription
             item.button?.toolTip = error.localizedDescription
@@ -83,43 +83,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-        let write = menu.addItem(withTitle: "Quick Capture", action: #selector(present), keyEquivalent: "")
+        let write = menu.addItem(withTitle: jxText("Quick Capture"), action: #selector(present), keyEquivalent: "")
         write.target = self
-        let find = menu.addItem(withTitle: "Open Jianxiang", action: #selector(showFind), keyEquivalent: "f")
+        let find = menu.addItem(withTitle: jxText("Open Jianxiang"), action: #selector(showFind), keyEquivalent: "f")
         find.target = self
         if !MacRuntimeProfile.isPreview {
-            let reading = menu.addItem(withTitle: WRReader.shared.hasLibrary ? "WeRead library…" : "Connect WeRead…",action:#selector(showWeRead),keyEquivalent:"")
+            let reading = menu.addItem(withTitle: WRReader.shared.hasLibrary ? jxText("WeRead library…") : jxText("Connect WeRead…"),action:#selector(showWeRead),keyEquivalent:"")
             reading.target = self
             readingItem = reading
         }
         let tools = NSMenu()
-        let management = menu.addItem(withTitle: "Settings and tools", action: nil, keyEquivalent: "")
+        let management = menu.addItem(withTitle: jxText("Settings and tools"), action: nil, keyEquivalent: "")
         management.submenu = tools
-        let library = tools.addItem(withTitle: "Local libraries…", action: #selector(showLibrary), keyEquivalent: "")
+        let language = NSMenu()
+        tools.addItem(withTitle:"Language · 语言", action:nil, keyEquivalent:"").submenu = language
+        for (key, title) in [("en","English (US)"),("zh-Hans","简体中文")] {
+            let choice = language.addItem(withTitle:title, action:#selector(chooseLanguage(_:)), keyEquivalent:"")
+            choice.target = self
+            choice.representedObject = key
+            choice.state = key == MacStrings.preferred ? .on : .off
+        }
+        language.addItem(.separator())
+        language.addItem(withTitle:jxText("Applies on next launch"),action:nil,keyEquivalent:"")
+        let library = tools.addItem(withTitle: jxText("Local libraries…"), action: #selector(showLibrary), keyEquivalent: "")
         library.target = self
         tools.addItem(.separator())
-        let vault = tools.addItem(withTitle: "Connect Obsidian vault…", action: #selector(chooseVault), keyEquivalent: "")
+        let vault = tools.addItem(withTitle: jxText("Connect Obsidian vault…"), action: #selector(chooseVault), keyEquivalent: "")
         vault.target = self
-        let archives = tools.addItem(withTitle: "Run pending archives", action: #selector(runArchives), keyEquivalent: "")
+        let archives = tools.addItem(withTitle: jxText("Run pending archives"), action: #selector(runArchives), keyEquivalent: "")
         archives.target = self
         tools.addItem(.separator())
         tools.addItem(state)
         tools.addItem(hotkeyState)
-        connectItem = tools.addItem(withTitle: "Pair device…", action: #selector(connectOrDisconnect), keyEquivalent: "")
+        connectItem = tools.addItem(withTitle: jxText("Pair device…"), action: #selector(connectOrDisconnect), keyEquivalent: "")
         connectItem?.target = self
-        let settings = tools.addItem(withTitle: "Connection settings…", action: #selector(configure), keyEquivalent: "")
+        let settings = tools.addItem(withTitle: jxText("Connection settings…"), action: #selector(configure), keyEquivalent: "")
         settings.target = self
-        let keys = tools.addItem(withTitle: "Keyboard shortcut…", action: #selector(configureHotkey), keyEquivalent: "")
+        let keys = tools.addItem(withTitle: jxText("Keyboard shortcut…"), action: #selector(configureHotkey), keyEquivalent: "")
         keys.target = self
         tools.addItem(.separator())
-        latestItem = tools.addItem(withTitle: "View last capture", action: #selector(showLatest), keyEquivalent: "")
+        latestItem = tools.addItem(withTitle: jxText("View last capture"), action: #selector(showLatest), keyEquivalent: "")
         latestItem?.target = self
-        let web = tools.addItem(withTitle: "Open in browser…", action: #selector(openLibrary), keyEquivalent: "")
+        let web = tools.addItem(withTitle: jxText("Open in browser…"), action: #selector(openLibrary), keyEquivalent: "")
         web.target = self
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Jianxiang", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: jxText("Quit Jianxiang"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.delegate = self
         return menu
+    }
+
+    @objc private func chooseLanguage(_ sender:NSMenuItem) {
+        guard let key = sender.representedObject as? String else { return }
+        MacRuntimeProfile.preferences.set(key,forKey:MacStrings.preference)
+        for item in sender.menu?.items ?? [] where item.representedObject != nil {
+            item.state = item === sender ? .on : .off
+        }
     }
 
     @objc private func statusClicked() {
@@ -130,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             (event?.type == .leftMouseUp && event?.modifierFlags.contains(.control) == true)
         if context {
             let menu = menu ?? buildMenu()
-            readingItem?.title = WRReader.shared.hasLibrary ? "WeRead library…" : "Connect WeRead…"
+            readingItem?.title = WRReader.shared.hasLibrary ? jxText("WeRead library…") : jxText("Connect WeRead…")
             self.menu = menu
             refreshMenu()
             menu.popUp(positioning: nil, at: anchor, in: nil)
@@ -142,8 +160,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func refreshMenu() {
-        connectItem?.title = paired ? "Disconnect device" : "Pair device…"
-        if let shortcut { hotkeyState.title = "Shortcut: " + shortcut.spec.displayName }
+        connectItem?.title = paired ? jxText("Disconnect device") : jxText("Pair device…")
+        if let shortcut { hotkeyState.title = jxText("Shortcut: ") + shortcut.spec.displayName }
         latestItem?.isHidden = lastThought == nil
     }
 
@@ -173,16 +191,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         latestItem?.isHidden = lastThought == nil
         guard Connection.current.identity != nil else {
-            state.title = "Disconnected · \(countPending(disk)) local"
+            state.title = jxText("Disconnected · %1$@ local", countPending(disk))
             return
         }
         auto = AutoSync(store: disk, didFinish: { [weak self] error in
             guard let self else { return }
             let count = self.countPending(disk)
             if self.paired {
-                self.state.title = count > 0 ? "\(count) pending sync" : "Local records synced"
+                self.state.title = count > 0 ? jxText("%1$@ pending sync", count) : jxText("Local records synced")
             } else {
-                self.state.title = count > 0 ? "Standalone · \(count) saved" : "Standalone library"
+                self.state.title = count > 0 ? jxText("Standalone · %1$@ saved", count) : jxText("Standalone library")
             }
             self.state.toolTip = error
             self.receipt?.update()
@@ -213,23 +231,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Isolated acceptance counts presentations of this actual pairing panel, without reading window contents.
         PairedEndpoint.observe("pairing-presented")
         let alert = NSAlert()
-        alert.messageText = "Connect to Jianxiang"
-        alert.informativeText = "Enter the server address and pairing code. Use HTTPS for remote servers. Your previous queue stays with its library."
+        alert.messageText = jxText("Connect to Jianxiang")
+        alert.informativeText = jxText("Enter the server address and pairing code. Use HTTPS for remote servers. Your previous queue stays with its library.")
         let address = NSTextField(string: Connection.current.address), key = NSSecureTextField()
-        key.placeholderString = "Owner pairing code"
+        key.placeholderString = jxText("Owner pairing code")
         let stack = NSStackView(views: [address, key]); stack.orientation = .vertical
         stack.frame = NSRect(x: 0, y: 0, width: 350, height: 56)
         alert.accessoryView = stack
-        alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: jxText("Save")); alert.addButton(withTitle: jxText("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn, !key.stringValue.isEmpty else { return }
         Task {
             do {
                 let paired = try await Connection(address: address.stringValue, key: key.stringValue).pair(name: "Mac Quick Capture")
                 if let old = Connection.current.identity, old != paired.identity {
                     let confirm = NSAlert()
-                    confirm.messageText = "Switch libraries or servers?"
-                    confirm.informativeText = "The current queue stays with the original library."
-                    confirm.addButton(withTitle: "Switch"); confirm.addButton(withTitle: "Cancel")
+                    confirm.messageText = jxText("Switch libraries or servers?")
+                    confirm.informativeText = jxText("The current queue stays with the original library.")
+                    confirm.addButton(withTitle: jxText("Switch")); confirm.addButton(withTitle: jxText("Cancel"))
                     guard confirm.runModal() == .alertFirstButtonReturn else { return }
                 }
                 try paired.save(); try bindStore()
@@ -240,8 +258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Save shortcut preferences and register the shortcut independently of pairing.
     @objc private func configureHotkey() {
         let alert = NSAlert()
-        alert.messageText = "Keyboard shortcut"
-        alert.informativeText = "Change or disable the shortcut for Quick Capture. This leaves your connection unchanged."
+        alert.messageText = jxText("Keyboard shortcut")
+        alert.informativeText = jxText("Change or disable the shortcut for Quick Capture. This leaves your connection unchanged.")
         var spec = HotKeySpec.resolve(MacRuntimeProfile.preferences)
         let keyPicker = NSPopUpButton()
         keyPicker.addItems(withTitles: HotKeySpec.keys.map(\.label))
@@ -256,14 +274,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         option.state = spec.option ? .on : .off
         shift.state = spec.shift ? .on : .off
         command.state = spec.command ? .on : .off
-        let disabled = NSButton(checkboxWithTitle: "Disable global shortcut", target: nil, action: nil)
+        let disabled = NSButton(checkboxWithTitle: jxText("Disable global shortcut"), target: nil, action: nil)
         disabled.state = spec.disabled ? .on : .off
         let stack = NSStackView(views: [keyPicker, control, option, shift, command, disabled])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.frame = NSRect(x: 0, y: 0, width: 240, height: 168)
         alert.accessoryView = stack
-        alert.addButton(withTitle: "Save"); alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: jxText("Save")); alert.addButton(withTitle: jxText("Cancel"))
         guard alert.runModal() == .alertFirstButtonReturn else { return }
         spec.keyName = HotKeySpec.keys[keyPicker.indexOfSelectedItem].name
         spec.keyCode = HotKeySpec.keys[keyPicker.indexOfSelectedItem].code
@@ -276,9 +294,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         shortcut = nil
         do {
             shortcut = try HotKey(spec: spec) { [weak self] in self?.present() }
-            hotkeyState.title = "Shortcut: " + spec.displayName
+            hotkeyState.title = jxText("Shortcut: ") + spec.displayName
         } catch {
-            hotkeyState.title = "Shortcut: " + error.localizedDescription
+            hotkeyState.title = jxText("Shortcut: ") + error.localizedDescription
             state.title = error.localizedDescription
         }
     }
@@ -319,7 +337,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let view = QuickFindView(store: store)
             view.onCapture = { [weak self] in self?.present() }
             let window = TimelineWindow(timeline: view)
-            window.title = "Jianxiang"
+            window.title = jxText("Jianxiang")
             findWindow = window
         }
         refreshTimeline()
@@ -327,19 +345,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func showLibrary() {
-        guard let store else { state.title = "Local queue unavailable"; return }
+        guard let store else { state.title = jxText("Local queue unavailable"); return }
         if libraryWindow == nil {
             let view = LocalLibraryView(activeStore: store,
                                         bound: (try? LocalStore.boundLibraries()) ?? [],
                                         standalone: try? LocalStore.standalone())
             view.onMerged = { [weak self] _ in
                 self?.refreshTimeline()
-                self?.state.title = "Merged · Syncing"
+                self?.state.title = jxText("Merged · Syncing")
                 self?.auto?.kick()
             }
             let window = NSWindow(contentRect: view.bounds,
                                   styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
-            window.title = "Local libraries"
+            window.title = jxText("Local libraries")
             window.contentView = view
             window.center()
             window.isReleasedWhenClosed = false
@@ -374,10 +392,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func reportFailure(_ message: String) {
         state.title = message
         let alert = NSAlert()
-        alert.messageText = "Cannot open Quick Capture"
+        alert.messageText = jxText("Cannot open Quick Capture")
         alert.informativeText = message
-        alert.addButton(withTitle: "Retry")
-        alert.addButton(withTitle: "Close")
+        alert.addButton(withTitle: jxText("Retry"))
+        alert.addButton(withTitle: jxText("Close"))
         NSApp.activate()
         alert.window.level = .floating
         alert.window.orderFrontRegardless()
@@ -397,7 +415,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.dismiss()
                 self.capture = nil
                 self.panel = nil
-                self.feedback(" Saved")
+                self.feedback(jxText(" Saved"))
                 (self.findWindow?.contentView as? QuickFindView)?.didCapture(record, in: store)
                 self.auto?.kick()
                 // Only newly saved links may load automatically. Older links require a reader action.
@@ -427,8 +445,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         feedbackTimer = Timer.scheduledTimer(withTimeInterval: 1.4, repeats: false) { [weak self] _ in
             Task { @MainActor in
                 guard let button = self?.item.button else { return }
-                button.title = button.image == nil ? "Jianxiang" : ""
-                button.toolTip = "Jianxiang · Click to write, right-click for options"
+                button.title = button.image == nil ? jxText("Jianxiang") : ""
+                button.toolTip = jxText("Jianxiang · Click to write, right-click for options")
             }
         }
     }
@@ -450,7 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }, showLocal: { [weak self] record in
                 self?.hideReceipt()
                 let alert = NSAlert()
-                alert.messageText = "Saved on this Mac · Sync pending"
+                alert.messageText = jxText("Saved on this Mac · Sync pending")
                 let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 340, height: 140))
                 let text = NSTextView(frame: scroll.contentView.bounds)
                 text.isEditable = false
@@ -459,7 +477,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 scroll.hasVerticalScroller = true
                 scroll.documentView = text
                 alert.accessoryView = scroll
-                alert.addButton(withTitle: "Done")
+                alert.addButton(withTitle: jxText("Done"))
                 alert.runModal()
             })
         let p = NSPanel(contentRect: view.bounds, styleMask: [.nonactivatingPanel, .borderless],
