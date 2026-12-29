@@ -61,3 +61,35 @@ The `id` binds the part to the scope, duration, transcript and offsets. Verify a
 - A possible homophone of the second step can surface with `verify_step` after a clear first step. The original spelling stays unchanged. Quantitative passages carry `verify_names_and_units` so the reader can check names, units and scope.
 - A passage is capped at 152 code points. Adjacent blocks can form a passage when their starts are at most 45 seconds apart. Long gaps form separate search regions. These are heuristic bounds.
 - No eligible evidence returns `insufficient`. Useful statements without recognized cues can still be searched. Recognition errors, ambiguous comparisons, missing visuals and unrelated adjacent sentences can mislead the ranking. Always review the source before drawing conclusions.
+
+## Preview, locate and copy
+
+The standalone preview ties a passage to a library record and the title and URL used for attribution. Keep the same source metadata for both operations. Supply the **current** transcript and scope when copying. Check local access and record availability first. The tool can detect mismatched references within these inputs. It has no access to a live library or its permissions.
+
+```python
+from evidence import request
+
+source = dict(scope="library1/fiction-7",
+              source=dict(title="Fold a paper boat", url="https://example.org/v/7"),
+              speech=[dict(start=12, words="第一步折好一条横线。第二步轻轻按压纸角。第三步翻转整个纸张。")])
+card = request(dict(source, action="preview", query="纸角"))
+# Show the first two suggestions, keep the third in card["folded"].
+refs = card["hits"][0]["matches"][0]
+out = request(dict(source, action="quote", parts=refs))
+assert out["markdown"].startswith("> 纸角")
+assert out["start"] == 12
+```
+
+Use `visible` (up to two items), `folded` (up to one), `state` and optional search `hits` from the preview. The reader can still find words when `state` is `insufficient`. Give `quote` a contiguous list of preview parts and optionally `selection: [start, end]` in code points relative to that passage, end exclusive. Use the separate `markdown` field to paste into Obsidian. The rest of the response contains context for navigation, including the first selected block, its start in seconds, its text and the initial UTF-16 highlight. The time is the block start. Use the original HTTPS URL without credentials or tracking tokens. No file is written.
+
+## Run a local masked comparison
+
+Keep trials outside the repository in a private folder. Use a fresh sample without the development set. Select and label it before computing either side. Have a different reader judge the passages. This protocol tests text extraction only.
+
+1. Prepare a UTF-8 JSON object with an `excluded` array of IDs for all calibration and development material (at least five) and 30 preselected `rows`. Include five each of `tutorial`, `comparison`, `case`, `opinion` and ten `weak` examples. Weak examples must cover `fragment`, `unclear_name`, `visual` and `display` in the `gap` field.
+2. Each row has an opaque unique `id`, `group`, timestamped `speech`, a `question`, the `required` facts or uncertainty, `forbidden` inferences, a literal `anchor` in the source, and `old` with up to three original excerpts. Keep an empty list when there was no prior excerpt. Include the same evidence and space for either side.
+3. Run `python3 -IBS blind.py prepare trial < cohort.json` once. This rejects duplicate IDs, identical texts, IDs on the supplied exclusion list and missing strata. Keep the frozen inputs and `key.json` separate from the reader. Only use `cards.json` and `reference.json` with [the local review page](blind.html). Both contain private text. The page accepts them locally and performs no network requests.
+4. Read each pair for 15 seconds, recall both answers and check the transcript. Mark both sides for usefulness and serious errors, then choose a preferred side or tie. A main answer needs all required facts, conditions, correct quantities and attribution. For weak material, reward appropriate restraint. Save progress between items before closing. Resume with the same cards, reference and progress file.
+5. The coordinator runs `python3 -IBS blind.py reveal trial < scores.json > reviewed.json` after all 30 decisions. The four columns give old and new validity (1 passes, 2 fails), preference (1 old, 2 new, 3 tie) and serious new errors (1 absent, 2 present). Costs and day-seven recall stay unscored. Evaluate these separately.
+
+This is a local assessment aid. A reviewer with access to the key or a participant in development is unsuitable for an independent trial. The tool cannot verify the quality or independence of the submitted cohort.

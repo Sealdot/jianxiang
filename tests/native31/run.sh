@@ -2,6 +2,7 @@
 # Build one shared test binary, then run each check in its own disposable library.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+python3 -IBS tests/native31/check_strings.py
 work=$(mktemp -d "${TMPDIR:-/tmp}/jianxiang-check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 swiftc -j 1 -DWR_ACCEPTANCE -DDEBUG -whole-module-optimization -Onone -swift-version 5 \

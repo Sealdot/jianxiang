@@ -18,6 +18,7 @@ private final class Fixture: WRFetching {
             annual.append(ts)
             if ts == 1735660800 {
                 if mode == "yearUnavailable" { throw WRFailure.remote(-1102) }
+                if mode == "badYear" { return ["shareInfo":["hadReadingBookIds":["leak"],"finishReadingBookIds":[false,[:]]]] }
                 return ["shareInfo":["hadReadingBookIds":["a",1234],"finishReadingBookIds":[1234]]]
             }
             precondition(ts == 1767196800 && args["mode"] as? String == "annually")
@@ -178,6 +179,23 @@ enum TestReading {
         do { try await year.run(); fatalError("skipped a year") }
         catch WRFailure.partial(let error) { check(error.contains("2025") && error.contains("-1102")) }
         check(year.library.stats.waiting == 2 && year.library.checkedYears["2025"] == nil)
+        check(year.library.failedYears == [2025])
+        let savedGap = try JSONEncoder().encode(year.library)
+        let retry = WRSync(partialAPI,try JSONDecoder().decode(WRLibrary.self,from:savedGap),now:now)
+        partialAPI.calls.removeAll()
+        partialAPI.annual.removeAll()
+        do { try await retry.run(retryYear:2026); fatalError("unrequested year") } catch WRFailure.format {}
+        check(partialAPI.calls.isEmpty)
+        partialAPI.mode = "badYear"
+        do { try await retry.run(retryYear:2025); fatalError("invalid response") } catch WRFailure.format {}
+        check(retry.library.books == year.library.books && retry.library.failedYears == [2025])
+        partialAPI.mode = "initial"
+        retry.library.error = "Incomplete notebook list"
+        try await retry.run(retryYear:2025)
+        check(partialAPI.calls == ["/readdata/detail","/readdata/detail"] && partialAPI.annual == [1735660800,1735660800])
+        check(retry.library.failedYears.isEmpty && retry.library.checkedYears["2025"] == 930)
+        check(retry.library.books["a"]?.years == [2025,2026] && retry.library.lastSync == 0)
+        check(retry.library.syncIssue == "Incomplete notebook list")
         partialAPI.mode = "initial"
         try await year.run()
         check(year.library.books["a"]?.years == [2025,2026] && year.library.lastSync > 0)
@@ -214,6 +232,12 @@ enum TestReading {
         reader.sync(only:"a")
         try await idle()
         check(reader.stats.lines == 1 && reader.stats.thoughts == 2)
+        let sourceBook = reader.library.books["a"]!
+        let reflection = sourceBook.notes.values.first { $0.thought && !$0.quote.isEmpty }!
+        let citation = reflection.citation(in:sourceBook)!
+        check(citation.contains(reflection.quote) && !citation.contains(reflection.content))
+        check(citation.contains(sourceBook.title) && citation.contains(reflection.chapter) && citation.contains(sourceBook.author))
+        check(sourceBook.notes.values.first { $0.thought && $0.quote.isEmpty }!.citation(in:sourceBook) == nil)
         client.calls.removeAll()
         reader.sync(background:true)
         try await idle()
@@ -222,6 +246,20 @@ enum TestReading {
         reader.sync(background:true)
         try await idle()
         check(try serviceDisk.load().books["a"]?.notes["highlight:x"]?.content == "修订的划线")
+        client.mode = "yearUnavailable"
+        reader.sync(refresh:true)
+        for _ in 0..<500 where reader.running { try await Task.sleep(nanoseconds:10_000_000) }
+        let beforeRetry = try serviceDisk.load()
+        check(beforeRetry.failedYears == [2025] && reader.issue.contains("2025"))
+        client.calls.removeAll()
+        client.annual.removeAll()
+        client.mode = "initial"
+        reader.sync(retryYear:2025)
+        try await idle()
+        let afterRetry = try serviceDisk.load()
+        check(client.calls == ["/user","/readdata/detail"] && client.annual == [1735660800])
+        check(afterRetry.failedYears.isEmpty && beforeRetry.books == afterRetry.books)
+        check(beforeRetry.lastSync == afterRetry.lastSync && beforeRetry.lastCheck == afterRetry.lastCheck && afterRetry.automatic)
         reader.automatic(false)
         check(try serviceDisk.load().automatic == false)
         reader.sync()
@@ -238,6 +276,29 @@ enum TestReading {
         check(!reader.library.connected && !saved && reader.stats.thoughts == 2 && !reader.library.automatic)
         reader.disconnect(remove:true)
         check(try serviceDisk.load().books.isEmpty && reader.library.account.isEmpty)
+        let oldDisk = WRDisk(root:disk.root.appendingPathComponent("old"))
+        var old = WRLibrary()
+        old.error = "2016 年书目暂不可用（错误 499）。已保存其余内容，可稍后重试。"
+        try oldDisk.save(old)
+        let recovered = try oldDisk.load()
+        check(recovered.failedYears == [2016] && recovered.pendingYears?["2016"]?.code == 499 && recovered.error.isEmpty)
+        old.error = "Books from 2025 unavailable (error -1102), Books from 2019 unavailable, Incomplete notebook list. Other data saved. Try again later."
+        old.importLegacyGaps(currentYear:2026)
+        check(old.failedYears == [2025,2019] && old.error == "Incomplete notebook list")
+        let scoped = WRSync(partialAPI,old,now:now)
+        try await scoped.run(retryYear:2025)
+        check(scoped.library.failedYears == [2019] && scoped.library.syncIssue.contains("notebook list"))
+        var invalid = WRLibrary()
+        invalid.error = "2025 was mentioned, Books from 2081 unavailable. Other data saved. Try again later."
+        invalid.importLegacyGaps(currentYear:2026)
+        check(invalid.failedYears.isEmpty && !invalid.error.isEmpty)
+        let original = l.books["a"]!.title
+        MacStrings.language = "zh-Hans"
+        check(jxText("Retry %1$@",2025) == "重试 2025 年" && jxText("Save ↵") == "保存 ↵")
+        check(jxText("Copy quote") == "复制引用" && jxText("Clear search") == "清除搜索")
+        check(l.books["a"]!.display == original && l.books["a"]!.state == "读过")
+        MacStrings.language = "en"
+        check(jxText("Retry %1$@",2025) == "Retry 2025" && l.books["a"]!.display == original)
         print("PASS: \(checks) assertions + account, cursor, partial import, cancellation, upgrade, quota guards")
         let folder = ProcessInfo.processInfo.environment["WR_PREVIEWS"]
         if let folder {
@@ -251,23 +312,33 @@ enum TestReading {
                 view.layoutSubtreeIfNeeded()
                 let bitmap = view.bitmapImageRepForCachingDisplay(in:view.bounds)!
                 view.cacheDisplay(in:view.bounds,to:bitmap)
-                try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:folder).appendingPathComponent(name + ".png"))
+                try bitmap.representation(using:.png,properties:[:])!.write(to:URL(fileURLWithPath:folder).appendingPathComponent((MacStrings.language == "en" ? "" : "zh-") + name + ".png"))
             }
-            reader.preview(WRLibrary())
-            try capture("welcome")
-            try capture("narrow",width:796,height:556)
-            reader.preview(l)
-            reader.selected = "a"
-            try capture("reading")
-            try capture("reading-dark",width:796,height:556,dark:true)
-            var partial = l
-            partial.error = "Books from 2025 unavailable. Other data saved. Try again later."
-            reader.preview(partial)
-            try capture("partial",width:796,height:556)
-            reader.preview(l)
-            reader.configuring = true
-            try capture("settings")
-            try capture("settings-dark",width:796,height:556,dark:true)
+            for lang in ["en","zh-Hans"] {
+                MacStrings.language = lang
+                reader.configuring = false
+                reader.preview(WRLibrary())
+                try capture("welcome")
+                try capture("narrow",width:796,height:556)
+                try capture("welcome-dark",width:796,height:556,dark:true)
+                reader.preview(l)
+                reader.selected = "a"
+                try capture("reading")
+                try capture("reading-dark",width:796,height:556,dark:true)
+                var partial = l
+                partial.pendingYears = ["2025":WRYearGap(fingerprint:930,code:-1102)]
+                reader.preview(partial)
+                try capture("partial",width:796,height:556)
+                try capture("partial-dark",width:796,height:556,dark:true)
+                reader.selected = "c"
+                try capture("pending",width:796,height:556)
+                reader.selected = "a"
+                reader.preview(l)
+                reader.configuring = true
+                try capture("settings")
+                try capture("settings-dark",width:796,height:556,dark:true)
+            }
+            MacStrings.language = "en"
         }
     }
 }

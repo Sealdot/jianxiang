@@ -49,21 +49,21 @@ enum RecordLabels {
     }
 
     static func partKindName(_ kind: String) -> String {
-        ["text": "Text", "link": "Link", "image": "Image", "pdf": "PDF",
-         "file": "File", "thought": "Thought", "thoughts": "Thought", "book": "Book",
-         "card": "Book", "cards": "Book", "capture": "Bookmark", "captures": "Bookmark",
-         "item": "Record", "items": "Record"][kind] ?? "Record"
+        ["text": jxText("Text"), "link": jxText("Link"), "image": jxText("Image"), "pdf": "PDF",
+         "file": jxText("File"), "thought": jxText("Thought"), "thoughts": jxText("Thought"), "book": jxText("Book"),
+         "card": jxText("Book"), "cards": jxText("Book"), "capture": jxText("Bookmark"), "captures": jxText("Bookmark"),
+         "item": jxText("Record"), "items": jxText("Record")][kind] ?? jxText("Record")
     }
 
     static func kindName(_ record: LocalRecord, parts: [ItemPart]?) -> String {
         switch record.kind {
-        case "thought": return "Thought"
-        case "link": return "Bookmark"
+        case "thought": return jxText("Thought")
+        case "link": return jxText("Bookmark")
         case "item":
-            guard let parts, !parts.isEmpty else { return "Record" }
+            guard let parts, !parts.isEmpty else { return jxText("Record") }
             let kinds = Set(parts.map(\.kind))
             if kinds.count == 1, let kind = kinds.first { return partKindName(kind) }
-            return "Mixed"
+            return jxText("Mixed")
         default: return partKindName(record.kind)
         }
     }
@@ -72,7 +72,7 @@ enum RecordLabels {
     }
 
     static func remoteKindName(_ kind: String) -> String {
-        "Remote · " + (["item": "Record", "items": "Record"][kind] ?? partKindName(kind))
+        jxText("Remote · ") + (["item": jxText("Record"), "items": jxText("Record")][kind] ?? partKindName(kind))
     }
 
     static func title(_ record: LocalRecord, store: LocalStore,
@@ -101,9 +101,9 @@ enum RecordLabels {
     static func meta(_ record: LocalRecord, store: LocalStore) -> String {
         var meta = record.source + " · " + localTime(record.capturedAt)
         let collections = NativeLibrary.collections(record, store: store)
-        if !collections.isEmpty { meta += " · Collections: " + collections.joined(separator: ", ") }
+        if !collections.isEmpty { meta += jxText(" · Collections: ") + collections.joined(separator: ", ") }
         let annotations = NativeLibrary.annotations(record, store: store)
-        if !annotations.isEmpty { meta += " · Annotations: " + annotations.joined(separator: ", ") }
+        if !annotations.isEmpty { meta += jxText(" · Annotations: ") + annotations.joined(separator: ", ") }
         return meta
     }
 }
@@ -139,45 +139,45 @@ enum LocalSearch {
             let entry = link.entry
             let before = found.count
             if let page = entry?.article {
-                add("Article title", page.title)
-                add("WeChat account", page.account)
-                add("Saved article", page.body)
+                add(jxText("Article title"), page.title)
+                add(jxText("WeChat account"), page.account)
+                add(jxText("Saved article"), page.body)
             } else if link.source == .douyin {
-                add("Source", link.label(entry))
+                add(jxText("Source"), link.label(entry))
                 if let video = entry?.video {
-                    add("Douyin creator", video.author)
-                    add("Caption", video.description)
-                    add("Video ID", video.id)
+                    add(jxText("Douyin creator"), video.author)
+                    add(jxText("Caption"), video.description)
+                    add(jxText("Video ID"), video.id)
                 }
             }
             if before < found.count && matchedPart == nil { matchedPart = link.partID }
         }
-        add("Original text", record.text)
-        add("Link", record.url)
-        add("Filename", record.filename)
-        add("Source", record.source)
+        add(jxText("Original text"), record.text)
+        add(jxText("Link"), record.url)
+        add(jxText("Filename"), record.filename)
+        add(jxText("Source"), record.source)
         if let ocr = store.recognized(record) {
             add("OCR", ocr.text)
-            add("Detected book title", ocr.candidate)
+            add(jxText("Detected book title"), ocr.candidate)
         }
-        add("Confirmed book title", store.confirmedTitle(record))
-        if let clue = try? store.clueOperations(record).last?.changes["clue"] { add("Hint", clue) }
-        for name in NativeLibrary.collections(record, store: store) { add("Collection", name) }
-        for note in NativeLibrary.annotations(record, store: store) { add("Annotation", note) }
+        add(jxText("Confirmed book title"), store.confirmedTitle(record))
+        if let clue = try? store.clueOperations(record).last?.changes["clue"] { add(jxText("Hint"), clue) }
+        for name in NativeLibrary.collections(record, store: store) { add(jxText("Collection"), name) }
+        for note in NativeLibrary.annotations(record, store: store) { add(jxText("Annotation"), note) }
         if record.kind == "item", let manifest = manifest ?? (try? store.itemManifest(record)) {
             for part in manifest {
                 let countBefore = found.count
-                add("Part text", part.text)
-                add("Part link", part.url)
-                add("Part filename", part.filename)
+                add(jxText("Part text"), part.text)
+                add(jxText("Part link"), part.url)
+                add(jxText("Part filename"), part.filename)
                 if let text = try? String(contentsOf: store.file(record, "ocr-" + part.id + ".txt"),
                                           encoding: .utf8) { add("OCR", text) }
                 if let title = try? String(contentsOf: store.file(record, "candidate-" + part.id + ".txt"),
-                                           encoding: .utf8) { add("Detected book title", title) }
+                                           encoding: .utf8) { add(jxText("Detected book title"), title) }
                 if let data = try? Data(contentsOf: store.file(record, ".ocr-" + part.id)),
                    let ocr = try? JSONDecoder().decode(Recognition.self, from: data) {
                     add("OCR", ocr.text)
-                    add("Detected book title", ocr.candidate)
+                    add(jxText("Detected book title"), ocr.candidate)
                 }
                 if matchedPart == nil, countBefore < found.count { matchedPart = part.id }
             }
@@ -218,10 +218,10 @@ enum LocalSearch {
             let title = first?.title(original, cached, record, manifest ?? []) ?? original
             var match = needle.isEmpty ? (labels: ["Recent"], partID: nil as String?) : evidence(store, record, needle, manifest: manifest, links: links)
             if match.labels.isEmpty && title.localizedCaseInsensitiveContains(needle) {
-                match.labels = ["Title · " + title]
+                match.labels = [jxText("Title · ") + title]
             }
             if match.labels.isEmpty && category.label.localizedCaseInsensitiveContains(needle) {
-                match.labels = ["Category · " + category.label]
+                match.labels = [jxText("Category · ") + category.label]
             }
             guard !match.labels.isEmpty else { return nil }
             let fallbackKind = RecordLabels.kindName(record, parts: manifest)
@@ -235,7 +235,7 @@ enum LocalSearch {
                              kindLabel: kind,
                              timeLabel: RecordLabels.localTime(record.capturedAt),
                              category: category, starred: state.starred,
-                             caption: first?.caption(cached) ?? (raw.contains(title) ? (state.manual == nil ? fact.reason : "Chosen by you") : raw))
+                             caption: first?.caption(cached) ?? (raw.contains(title) ? (state.manual == nil ? fact.reason : jxText("Chosen by you")) : raw))
         }
     }
 
@@ -275,7 +275,7 @@ private struct TimelineRow: View {
         HStack(spacing: 18) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(hit.timeLabel).font(.caption.monospacedDigit())
-                Text(hit.remote ? "Remote · " + hit.kindLabel : hit.kindLabel).font(.caption2)
+                Text(hit.remote ? jxText("Remote · ") + hit.kindLabel : hit.kindLabel).font(.caption2)
             }.foregroundStyle(.secondary).frame(width: 122, alignment: .leading)
             VStack(alignment: .leading, spacing: 5) {
                 Text(hit.summary).font(.system(size: 15, weight: .medium)).lineLimit(1)
@@ -283,7 +283,7 @@ private struct TimelineRow: View {
                     .font(.callout).foregroundStyle(.secondary).lineLimit(term.isEmpty ? 1 : 2)
                     .help(hit.evidence == ["Recent"] ? hit.caption : hit.evidence.joined(separator: " · "))
             }.frame(maxWidth: .infinity, alignment: .leading)
-            if hit.starred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel("Starred") }
+            if hit.starred { Image(systemName: "star.fill").foregroundStyle(.orange).accessibilityLabel(jxText("Starred")) }
             if let kind = hit.category { TimelineBadge(kind: kind).fixedSize() }
         }.padding(.horizontal, 10).frame(maxHeight: .infinity).allowsHitTesting(false)
     }
@@ -373,7 +373,7 @@ final class LibrarySelection: NSTableRowView {
 @MainActor
 final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, NSSearchFieldDelegate {
     var onCapture: (() -> Void)?
-    private let startCapture = NSButton(title: "Quick Capture", target: nil, action: nil)
+    private let startCapture = NSButton(title: jxText("Quick Capture"), target: nil, action: nil)
     @objc private func writeNote() { onCapture?() }
 
     private let query = LibrarySearchField()
@@ -382,23 +382,24 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private let timeFilter = NSPopUpButton()
     private let table = NSTableView()
     private let status = NSTextField(labelWithString: "")
-    private let archive = NSButton(title: "Archive…", target: nil, action: nil)
-    private let openButton = ReaderAction(title: "Open", target: nil, action: nil)
+    private let archive = NSButton(title: jxText("Archive…"), target: nil, action: nil)
+    private let openButton = ReaderAction(title: jxText("Open"), target: nil, action: nil)
     private let store: LocalStore
     private var results: [SearchHit] = []
     private var searchTask: Task<Void, Never>?
     private var detailWindow: NSWindow?
     private let reading = ReadingSession()
 
-    private let starred = NSButton(title: "Stars", target: nil, action: nil)
-    private let pending = NSButton(title: "To sort", target: nil, action: nil)
+    private let starred = NSButton(title: jxText("Stars"), target: nil, action: nil)
+    private let pending = NSButton(title: jxText("To sort"), target: nil, action: nil)
     private var latestCapture: LocalRecord?
-    private let receipt = NSTextField(labelWithString: "Saved on this Mac. Hidden by filters.")
-    private let visit = NSButton(title: "Open last save", target: nil, action: nil)
-    private let reset = NSButton(title: "Show all", target: nil, action: nil)
-    private let showReading = NSButton(title: "WeRead", target: nil, action: nil)
+    private var resultsReady = false
+    private let receipt = NSTextField(labelWithString: "")
+    private let visit = NSButton(title: jxText("Open last save"), target: nil, action: nil)
+    private let reset = NSButton(title: jxText("Show all"), target: nil, action: nil)
+    private let showReading = NSButton(title: jxText("WeRead"), target: nil, action: nil)
     @objc private func openReading() { WRReader.shared.open() }
-    private let advanced = NSButton(title: "Filter", target: nil, action: nil)
+    private let advanced = NSButton(title: jxText("Filter"), target: nil, action: nil)
     private let scroll = NSScrollView()
     private var fetchTask: Task<Void, Never>?
     private var collectionsTask: Task<Void, Never>?
@@ -409,7 +410,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         super.init(frame: NSRect(x: 0, y: 0, width: 734, height: 558))
 
         query.focusRingType = .none
-        query.placeholderString = "Search notes, books and links"
+        query.placeholderString = jxText("Search notes, books and links")
         query.delegate = self
         query.setAccessibilityIdentifier("find-query")
         addSubview(query)
@@ -425,23 +426,24 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         for (index, button) in [starred, pending, advanced].enumerated() {
             button.bezelStyle = .rounded
             button.setButtonType(.pushOnPushOff)
+            button.setAccessibilityIdentifier(["find-starred","find-pending","find-advanced"][index])
             button.image = NSImage(systemSymbolName: ["star", "circle.dotted", "line.3.horizontal.decrease"][index], accessibilityDescription: nil)
             button.imagePosition = .imageLeading
             button.target = self
             button.action = #selector(refilter)
             addSubview(button)
         }
-        typeFilter.addItems(withTitles: ["All types", "Text", "Link", "Image", "PDF", "File"])
-        if !MacRuntimeProfile.isPreview && Connection.current.identity == nil { typeFilter.addItem(withTitle:"WeRead") }
+        typeFilter.addItems(withTitles: [jxText("All types"), jxText("Text"), jxText("Link"), jxText("Image"), "PDF", jxText("File")])
+        if !MacRuntimeProfile.isPreview && Connection.current.identity == nil { typeFilter.addItem(withTitle:jxText("WeRead")) }
         showReading.target = self
         showReading.action = #selector(openReading)
         showReading.bezelStyle = .rounded
         showReading.image = NSImage(systemSymbolName: "books.vertical", accessibilityDescription: nil)
         showReading.imagePosition = .imageLeading
-        showReading.toolTip = "Connect WeRead or open your books on this Mac"
+        showReading.toolTip = jxText("Connect WeRead or open your books on this Mac")
         showReading.setAccessibilityIdentifier("open-weread")
         addSubview(showReading)
-        timeFilter.addItems(withTitles: ["Any time", "Today", "Last 7 days", "Last 30 days"])
+        timeFilter.addItems(withTitles: [jxText("Any time"), jxText("Today"), jxText("Last 7 days"), jxText("Last 30 days")])
         for (index, filter) in [typeFilter, collectionFilter, timeFilter].enumerated() {
             filter.target = self
             filter.action = #selector(refilter)
@@ -489,7 +491,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         openButton.bezelStyle = .rounded
         openButton.isBordered = false
         openButton.target = self; openButton.action = #selector(openSelection)
-        openButton.toolTip = "Double-click a result or press Return to open"
+        openButton.toolTip = jxText("Double-click a result or press Return to open")
         openButton.keyEquivalent = "\r"
         openButton.setAccessibilityIdentifier("find-open")
         addSubview(openButton)
@@ -498,7 +500,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         archive.isHidden = true
         archive.setAccessibilityIdentifier("find-archive")
         addSubview(archive)
-        collectionFilter.addItem(withTitle: "All collections")
+        collectionFilter.addItem(withTitle: jxText("All collections"))
         NotificationCenter.default.addObserver(self, selector: #selector(refresh),
             name: Notification.Name("JXTimelineRefresh"), object: nil)
         refresh()
@@ -548,9 +550,9 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         }
         showReading.isHidden = MacRuntimeProfile.isPreview
         let bottom = top - (show ? 42 : 8)
-        receipt.frame = NSRect(x: 22, y: bottom - 26, width: width - 270, height: 20)
-        visit.frame = NSRect(x: width - 247, y: bottom - 31, width: 134, height: 28)
-        reset.frame = NSRect(x: width - 111, y: bottom - 31, width: 96, height: 28)
+        receipt.frame = NSRect(x: 22, y: bottom - 26, width: width - 284, height: 20)
+        visit.frame = NSRect(x: width - 261, y: bottom - 31, width: 130, height: 28)
+        reset.frame = NSRect(x: width - 130, y: bottom - 31, width: 116, height: 28)
         scroll.frame = NSRect(x: 10,y: 50,width: width - 20,height: max(0,bottom - 56 - (receipt.isHidden ? 0 : 38)))
         startCapture.frame = NSRect(x: 14, y: 12, width: 130, height: 28)
         showReading.frame = NSRect(x: 150, y: 12, width: 106, height: 28)
@@ -577,6 +579,10 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     @objc private func resetFilters() {
         table.deselectAll(nil)
         query.stringValue = ""
+        if starred.state == .off && pending.state == .off && typeParam.isEmpty && collectionParam.isEmpty && sinceDate == nil {
+            runSearch()
+            return
+        }
         starred.state = .off
         pending.state = .off
         advanced.state = .off
@@ -586,15 +592,20 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     private func updateReceipt() {
-        let constrained = !query.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || starred.state == .on || pending.state == .on || !typeParam.isEmpty
+        let searching = !query.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let filtered = starred.state == .on || pending.state == .on || !typeParam.isEmpty
             || !collectionParam.isEmpty || sinceDate != nil
         if let recent = latestCapture, results.contains(where: { $0.id == recent.id && !$0.remote }) {
             latestCapture = nil
         }
+        let constrained = searching || filtered
         let hiddenNew = constrained && latestCapture != nil
         let show = hiddenNew || (constrained && results.isEmpty)
-        receipt.stringValue = hiddenNew ? "Saved on this Mac. Hidden by filters." : "No results. Try clearing your filters."
+        reset.title = searching ? (filtered ? jxText("Clear both") : jxText("Clear search")) : jxText("Clear filters")
+        if !hiddenNew { receipt.stringValue = jxText("No matches") }
+        else if searching && filtered { receipt.stringValue = jxText("Saved · Search and filters active") }
+        else if searching { receipt.stringValue = jxText("Saved · Outside this search") }
+        else { receipt.stringValue = jxText("Saved · Hidden by filters") }
         receipt.isHidden = !show
         visit.isHidden = !hiddenNew
         reset.isHidden = !show
@@ -602,7 +613,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     }
 
     @objc private func refresh() {
-        showReading.setAccessibilityLabel(WRReader.shared.hasLibrary ? "Open WeRead library" : "Connect WeRead")
+        showReading.setAccessibilityLabel(WRReader.shared.hasLibrary ? jxText("Open WeRead library") : jxText("Connect WeRead"))
         if advanced.state == .on { reloadCollections() }
         runSearch()
     }
@@ -615,7 +626,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             self.cachedCollections = names
             let selected = self.collectionParam
             self.collectionFilter.removeAllItems()
-            self.collectionFilter.addItem(withTitle: "All collections")
+            self.collectionFilter.addItem(withTitle: jxText("All collections"))
             self.collectionFilter.addItems(withTitles: names)
             if !selected.isEmpty {
                 if names.contains(selected) { self.collectionFilter.selectItem(withTitle: selected) }
@@ -657,11 +668,12 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         pending.image = NSImage(systemSymbolName: pending.state == .on ? "checkmark.circle.fill" : "circle.dotted", accessibilityDescription: nil)
         needsLayout = true
         if advanced.state == .on { reloadCollections() }
-        advanced.title = (typeParam.isEmpty && collectionParam.isEmpty && sinceDate == nil) ? "Filter" : "Filter •"
+        advanced.title = (typeParam.isEmpty && collectionParam.isEmpty && sinceDate == nil) ? jxText("Filter") : jxText("Filter •")
         runSearch()
     }
     func controlTextDidChange(_ obj: Notification) {
         table.deselectAll(nil)
+        resultsReady = false
         openButton.isEnabled = false
         searchTask?.cancel()
         searchTask = Task { [weak self] in
@@ -673,8 +685,10 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
         if textView.hasMarkedText() { return false }
         if command == #selector(NSResponder.insertNewline(_:)) {
-            if openButton.isEnabled && !results.isEmpty { openSelection() }
-            else { runSearch() }
+            if resultsReady && !results.isEmpty {
+                if table.selectedRow < 0 { table.selectRowIndexes(IndexSet(integer:0),byExtendingSelection:false) }
+                openSelection()
+            } else { runSearch() }
             return true
         }
         if command == #selector(NSResponder.moveDown(_:)) {
@@ -692,6 +706,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let snapshot = query.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         let type = typeParam, since = sinceParam, collection = collectionParam, day = sinceDate
         let onlyStars = starred.state == .on, onlyPending = pending.state == .on
+        resultsReady = false
         openButton.isEnabled = false
         let includeBooks = !onlyStars && !onlyPending && collection.isEmpty &&
             (type == "weread" || (type.isEmpty && !snapshot.isEmpty)) && Connection.current.identity == nil
@@ -710,8 +725,8 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 self.reloadRows(rows)
                 self.status.stringValue = rows.isEmpty
                     ? (snapshot.isEmpty && !onlyStars && !onlyPending && type.isEmpty && collection.isEmpty && day == nil ?
-                       "Capture your first thought from the menu bar" : "No matching records")
-                    : "\(rows.count) on this Mac"
+                       jxText("Capture your first thought from the menu bar") : jxText("No matching records"))
+                    : (rows.count == 1 ? jxText("1 result") : jxText("%1$@ results", rows.count))
             } catch {
                 if !Task.isCancelled {
                     self?.reloadRows([])
@@ -728,10 +743,10 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 let covered = Set(self.results.filter { $0.kind == "item" }.map(\.id))
                 let uncovered = rows.filter { $0.kind != "items" || !covered.contains($0.id) }
                 let extras = uncovered.map { row in
-                    SearchHit(id: row.id, kind: row.kind, source: "Remote",
+                    SearchHit(id: row.id, kind: row.kind, source: jxText("Remote"),
                               capturedAt: row.capturedAt,
                               summary: row.title.isEmpty || row.title == row.id ? RecordLabels.partKindName(row.kind) : row.title,
-                              evidence: ["Server match · " + row.evidence + " · Not on this Mac"],
+                              evidence: [jxText("Server match · ") + row.evidence + jxText(" · Not on this Mac")],
                               remote: true, partID: row.partID, record: nil, match: row,
                               kindLabel: RecordLabels.remoteKindName(row.kind),
                               timeLabel: RecordLabels.localTime(row.capturedAt),
@@ -739,11 +754,11 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
                 }
                 self.reloadRows(self.results + extras)
                 self.status.stringValue = uncovered.isEmpty
-                    ? "\(self.results.count) local · Server checked"
-                    : "\(self.results.count - uncovered.count) local · \(uncovered.count) remote"
+                    ? jxText("%1$@ local · Server checked", self.results.count)
+                    : jxText("%1$@ local · %2$@ remote", self.results.count - uncovered.count, uncovered.count)
             } catch {
                 if !Task.isCancelled {
-                    self.status.stringValue = "\(self.results.count) local · Remote search failed: " + error.localizedDescription
+                    self.status.stringValue = jxText("%1$@ local · Remote search failed: ", self.results.count) + error.localizedDescription
                 }
             }
         }
@@ -775,13 +790,15 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             let retained = IndexSet(results.indices.filter { selection.contains(identity(results[$0])) })
             table.selectRowIndexes(retained, byExtendingSelection: false)
         }
-        openButton.isEnabled = !results.isEmpty
+        resultsReady = true
+        openButton.isEnabled = table.selectedRow >= 0
     }
     func tableViewSelectionDidChange(_ notification: Notification) {
+        openButton.isEnabled = resultsReady && table.selectedRow >= 0
         let local = selectedLocal().count
         archive.isHidden = local == 0
         needsLayout = true
-        archive.title = local > 1 ? "Archive \(local)…" : "Archive…"
+        archive.title = local > 1 ? jxText("Archive %1$@…", local) : jxText("Archive…")
     }
 
     private func selectedLocal() -> [SearchHit] {
@@ -807,16 +824,16 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
     private func fetchRemote(_ hit: SearchHit) {
         let connection = Connection.current
         guard NativeLibrary.matchesScope(store, connection), !connection.key.isEmpty else {
-            status.stringValue = "Connect a device to retrieve remote records."
+            status.stringValue = jxText("Connect a device to retrieve remote records.")
             return
         }
         if let match = hit.match, match.kind != "items" {
             let hosted = NSHostingView(rootView: NativeLegacyView(hit: match, connection: connection, store: store))
             hosted.frame = NSRect(x: 0, y: 0, width: 570, height: 460)
-            showView(hosted, title: "Earlier records")
+            showView(hosted, title: jxText("Earlier records"))
             return
         }
-        status.stringValue = "Retrieving files from your paired library…"
+        status.stringValue = jxText("Retrieving files from your paired library…")
         let snapshot = query.stringValue
         fetchTask?.cancel()
         fetchTask = Task { [weak self, store] in
@@ -842,11 +859,11 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
             } else {
                 let remote = NativeRemoteHit(id: link.id,title: link.title,evidence: link.reason,
                                              partID: nil,capturedAt: "",kind: link.kind)
-                self.fetchRemote(SearchHit(id: link.id,kind: link.kind,source: "Remote",capturedAt: "",
+                self.fetchRemote(SearchHit(id: link.id,kind: link.kind,source: jxText("Remote"),capturedAt: "",
                                            summary: link.title,evidence: [link.reason],remote: true,match: remote))
             }
         }
-        showView(view, title: "Record details")
+        showView(view, title: jxText("Record details"))
     }
 
     private func showView(_ view: NSView, title: String) {
@@ -873,7 +890,7 @@ final class QuickFindView: NSView, NSTableViewDataSource, NSTableViewDelegate, N
         let ids = selectedLocal().map(\.id)
         guard !ids.isEmpty else { return }
         ArchiveBridge.archive(ids)
-        status.stringValue = "Requested an archive for \(ids.count) records."
+        status.stringValue = jxText("Requested an archive for %1$@ records.", ids.count)
     }
 }
 
@@ -887,11 +904,11 @@ extension WRLibrary {
             var evidence = [b.author,b.state,b.yearLabel].filter { !$0.isEmpty }
             if !term.isEmpty, let match = b.matchingNotes(term).first {
                 let snippet = [match.content,match.quote,match.chapter].first { $0.localizedCaseInsensitiveContains(term) } ?? match.content
-                evidence = [match.thought ? "Thoughts" : "Highlights", LocalSearch.snippet(snippet, around: term)]
+                evidence = [match.thought ? jxText("Thoughts") : jxText("Highlights"), LocalSearch.snippet(snippet, around: term)]
             }
-            return SearchHit(id:b.id,kind:"weread",source:"WeRead",capturedAt:stamp,
-                             summary:b.display,evidence:evidence,kindLabel:"WeRead",
-                             timeLabel:stamp.isEmpty ? (b.years.max().map(String.init) ?? "Reading history") : RecordLabels.localTime(stamp),
+            return SearchHit(id:b.id,kind:"weread",source:jxText("WeRead"),capturedAt:stamp,
+                             summary:b.display,evidence:evidence,kindLabel:jxText("WeRead"),
+                             timeLabel:stamp.isEmpty ? (b.years.max().map(String.init) ?? jxText("Reading history")) : RecordLabels.localTime(stamp),
                              category:.reading)
         }
     }

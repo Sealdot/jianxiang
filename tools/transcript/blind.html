@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en-US">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Jianxiang · Offline review</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f4ef;--fg:#1d302e;--paper:white;--muted:#556660;--line:#d3dbd3;--action:#146650;--on:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#151916;--fg:#e4ebe5;--paper:#202522;--muted:#acbbb2;--line:#404c46;--action:#8ad2b2;--on:#0b241c}}
+*{box-sizing:border-box}body{font:16px/1.6 system-ui,sans-serif;background:var(--bg);color:var(--fg);max-width:1020px;margin:0 auto;padding:28px 5% 60px}
+header,nav{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid var(--line);padding-bottom:18px;justify-content:space-between}
+button,select{font:inherit;font-size:15px;color:var(--fg);background:var(--paper);border:1px solid var(--line);border-radius:9px;padding:8px 14px;cursor:pointer}
+button:hover,select:hover{border-color:var(--action)}button:focus-visible,select:focus-visible{outline:3px solid var(--action);outline-offset:2px}
+.primary{background:var(--action);color:var(--on);border-color:var(--action);font-weight:650}
+h1{font:600 clamp(23px,3vw,32px)/1.35 system-ui;margin:18px 0}h2{font-size:16px;margin:0}p{white-space:pre-wrap;overflow-wrap:anywhere;margin:.7em 0}
+#progress,small,#msg{font-size:14px;color:var(--muted)}#progress{display:block;margin-top:28px;font-variant-numeric:tabular-nums}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:20px 0}
+article,section{background:var(--paper);padding:20px 24px;border:1px solid var(--line);border-radius:15px;min-width:0}
+nav{margin:22px 0}summary{cursor:pointer;color:var(--action)}label{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px;margin-top:14px;align-items:center}details{margin-top:14px}
+#clock{font-size:16px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--action)}#msg{min-height:2em}
+@media(max-width:650px){.pair{grid-template-columns:1fr}body{padding:16px}article,section{padding:16px}}
+</style>
+<header><strong>Jianxiang　/　见想</strong><button id="lang">简体中文</button></header>
+<main><span id="progress"></span><h1 id="title"></h1><div id="body"></div><nav id="nav"></nav><div id="msg" role="status"></div></main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+let zh = location.hash === '#zh', cards, reference, scores = [], phase = 'initial', timer, deadline;
+const t = (en,cn) => zh ? cn : en;
+function el(parent,tag,text,cls) {
+  const node=document.createElement(tag);
+  if(text !== undefined) node.textContent=text;
+  if(cls) node.className=cls;
+  parent.append(node);
+  return node;
+}
+function requireValid(x){ if(!x) throw Error(); }
+function action(label, fn, primary=false){
+  const b=el($('nav'),'button',label,primary?'primary':'');
+  b.onclick=fn;
+  return b;
+}
+function choose(parent,label,labels) {
+  const wrap=el(parent,'label',label), field=el(wrap,'select');
+  [t('Choose…','请选择…'),...labels].forEach(v=>el(field,'option',v));
+  return ()=>field.selectedIndex;
+}
+function download() {
+  const data={batch:cards.batch,rows:scores};
+  const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([JSON.stringify(data)],{type:'application/json'}));
+  a.download=scores.length===30?'scores.json':'progress-'+scores.length+'.json';
+  a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+}
+const id=i=>'Q'+String(i+1).padStart(2,'0');
+function load(label,accept) {
+  const input=el($('body'),'input');input.type='file';input.accept='.json';input.hidden=true;
+  action(label,()=>input.click(),true);
+  input.onchange=async()=>{
+    try {
+      const f=input.files[0];requireValid(f.size<=32000000);
+      const data=JSON.parse(await f.text());requireValid(/^[a-f0-9]{64}$/.test(data.batch));
+      requireValid(Array.isArray(data.rows)&&data.rows.every((r,i)=>r.item===id(i)));
+      accept(data);draw();
+    } catch { $('msg').textContent=t('Check the file type, batch and entries.','文件类型、批次或内容不符，未替换当前记录。'); }
+    input.value='';
+  };
+}
+function startClock(){
+  deadline=Date.now()+15000;phase='reading';draw();
+  function tick() {
+    const left=Math.ceil((deadline-Date.now())/1000);
+    if(left<=0){clearInterval(timer);phase='answer';draw();}
+    else $('clock').textContent=left+' s';
+  }
+  tick();timer=setInterval(tick,120);
+}
+function draw() {
+  const body=$('body'), nav=$('nav'), title=$('title'), msg=$('msg');
+  body.replaceChildren();nav.replaceChildren();msg.textContent='';
+  document.documentElement.lang=zh?'zh-Hans':'en-US';
+  $('lang').textContent=zh?'English':'简体中文';
+  $('lang').disabled=['reading','score','answer'].includes(phase);
+  $('progress').textContent=t('Local review','本机盲评')+'　·　'+scores.length+' / 30';
+  if(!cards || !reference) {
+    title.textContent=t('Compare two excerpts','对照两版摘录');
+    el(body,'p',t('Read both sides for 15 seconds. Recall each answer before opening the transcript. Mark unsupported claims or wrong numbers as serious errors.','两边同时展示 15 秒。先分别回想答案，再展开转写核对。无依据的断言、数字或归属错误需单独标明。'));
+    el(body,'p',t('Open cards.json, then reference.json from the same local batch. Keep the answer key separate. This page makes no network requests.','依次载入同一批次的 cards.json 和 reference.json。映射表由协调者另存。页面不联网。'));
+    if(!cards) load(t('Open cards','载入题目'),d=>{
+      requireValid(d.rows.length===30&&d.rows.every(r=>typeof r.question==='string'&&Array.isArray(r.sides)&&r.sides.length===2&&r.sides.every(a=>Array.isArray(a)&&a.length<=3&&a.every(v=>typeof v==='string'))));cards=d;
+    });
+    else load(t('Open reference','载入核对依据'),d=>{
+      requireValid(d.batch===cards.batch&&d.rows.length===30&&d.rows.every(r=>[r.required,r.forbidden,r.anchor].every(s=>typeof s==='string')&&Array.isArray(r.speech)&&r.speech.every(s=>Number.isInteger(s.start)&&typeof s.words==='string'))); reference=d;phase='ready';
+    });
+    return;
+  }
+  if(scores.length===30) {
+    title.textContent=t('All 30 comparisons recorded','已记录 30 项判断');
+    el(body,'p',t('Export scores for the coordinator before closing. The file contains decisions only.','关闭前请导出匿名判断，由协调者揭盲。文件不含原文和问题。'));
+    action(t('Export decisions','导出匿名判断'),download,true);return;
+  }
+  const card=cards.rows[scores.length], ref=reference.rows[scores.length];
+  title.textContent=card.item+'　'+card.question;
+  if(phase==='ready'){
+    el(body,'p',t('The clock begins when you show both sides. The first two passages on each side are visible.','点击后两边同时展示前两段并开始计时。'));
+    action(t('Read for 15 seconds','开始阅读 15 秒'),startClock,true);
+    if(!scores.length)load(t('Resume a saved review','继续上次的盲评'),d=>{
+      const flags=a=>Array.isArray(a)&&a.length===2&&a.every(x=>typeof x==='boolean');
+      requireValid(d.batch===cards.batch&&d.rows.length<=30&&d.rows.every(r=>flags(r.valid)&&flags(r.severe)&&['left','right','tie'].includes(r.prefer)));
+      scores=d.rows.map(({item,valid,severe,prefer})=>({item,valid,severe,prefer}));
+    });
+    else action(t('Save progress','导出进度'),download);
+    el(body,'small',t('Progress stays in memory until you export it.','进度仅保留在此页面，离开前可导出。'));return;
+  }
+  if(phase==='answer'){
+    el(body,'p',t('Recall what each side told you. What could you answer, and what was missing?','分别回想左右两边的答案。你能说出哪些事实，哪些信息缺失？'));
+    action(t('Check against the source','核对原文'),()=>{phase='score';draw()},true);return;
+  }
+  if(phase==='reading')el(body,'span','15 s').id='clock';
+  const pair=el(body,'div',undefined,'pair'), marks=[];
+  card.sides.forEach((side,i)=>{
+    const panel=el(pair,'article');el(panel,'h2',i?t('Right','右侧'):t('Left','左侧'));
+    side.slice(0,2).forEach(s=>el(panel,'p',s));
+    if(!side.length)el(panel,'p',t('No excerpt','没有摘录'));
+    if(phase==='score'){
+      if(side.length>2){const extra=el(panel,'details');el(extra,'summary',t('Third passage','第三段'));el(extra,'p',side[2]);}
+      marks.push([choose(panel,t('Supported and useful','有效或恰当克制'),[t('Yes','是'),t('No','否')]),choose(panel,t('Serious error','严重错误'),[t('No','无'),t('Yes','有')])]);
+    }
+  });
+  if(phase==='reading')return;
+  const rubric=el(body,'section');el(rubric,'h2',t('Check the evidence','核对依据'));
+  el(rubric,'p',t('Required　','必需信息　')+ref.required);
+  el(rubric,'p',t('Do not infer　','不得推断　')+ref.forbidden);
+  el(rubric,'p',t('Source text　','原文依据　')+ref.anchor);
+  const all=el(rubric,'details');el(all,'summary',t('Full transcript','完整转写'));
+  ref.speech.forEach(s=>el(all,'p',Math.floor(s.start/60)+':'+String(s.start%60).padStart(2,'0')+'　'+s.words));
+  const winner=choose(rubric,t('More useful to revisit','下次更想使用'),[t('Left','左侧'),t('Right','右侧'),t('Tie','平局')]);
+  action(t('Record and continue','提交并继续'),()=>{
+    if(!winner()||marks.some(m=>m.some(v=>!v()))){msg.textContent=t('Complete all five decisions.','请完成五项判断。');return;}
+    scores.push({item:card.item,valid:marks.map(m=>m[0]()===1),severe:marks.map(m=>m[1]()===2),prefer:['left','right','tie'][winner()-1]});
+    phase='ready';draw();window.scrollTo(0,0);
+  },true);
+}
+$('lang').onclick=()=>{zh=!zh;draw()};draw();
+</script>
+</html>

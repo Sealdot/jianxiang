@@ -13,8 +13,8 @@ final class LocalLibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate
     private let picker = NSPopUpButton()
     private let table = NSTableView()
     private let status = NSTextField(labelWithString: "")
-    private let mergeButton = NSButton(title: "Merge selection", target: nil, action: nil)
-    private let reveal = NSButton(title: "Show in Finder", target: nil, action: nil)
+    private let mergeButton = NSButton(title: jxText("Merge selection"), target: nil, action: nil)
+    private let reveal = NSButton(title: jxText("Show in Finder"), target: nil, action: nil)
     private let libraries: [Library]
     private let activeStore: LocalStore
     private var records: [LocalRecord] = []
@@ -24,13 +24,13 @@ final class LocalLibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate
     init(activeStore: LocalStore, bound: [(scope: String, store: LocalStore)],
          standalone: LocalStore?) {
         self.activeStore = activeStore
-        var list: [Library] = [Library(label: "Current queue", scope: "", store: activeStore, isActive: true)]
+        var list: [Library] = [Library(label: jxText("Current queue"), scope: "", store: activeStore, isActive: true)]
         if let standalone, standalone.root != activeStore.root {
-            list.append(Library(label: "Standalone library", scope: "local", store: standalone, isActive: false))
+            list.append(Library(label: jxText("Standalone library"), scope: "local", store: standalone, isActive: false))
         }
         for entry in bound where entry.store.root != activeStore.root {
             let short = String(entry.scope.split(separator: "-").prefix(2).joined(separator: "-").prefix(20))
-            list.append(Library(label: "Paired library " + short, scope: entry.scope, store: entry.store, isActive: false))
+            list.append(Library(label: jxText("Paired library ") + short, scope: entry.scope, store: entry.store, isActive: false))
         }
         self.libraries = list
         super.init(frame: NSRect(x: 0, y: 0, width: 620, height: 360))
@@ -45,8 +45,8 @@ final class LocalLibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate
         addSubview(reveal)
 
         let scroll = NSScrollView(frame: NSRect(x: 0, y: 64, width: 620, height: 256))
-        for (identifier, width, label) in [("when", 132, "Time"), ("kind", 60, "Type"),
-                                           ("body", 288, "Content"), ("sync", 120, "Sync")] as [(String, CGFloat, String)] {
+        for (identifier, width, label) in [("when", 132, jxText("Time")), ("kind", 60, jxText("Type")),
+                                           ("body", 288, jxText("Content")), ("sync", 120, jxText("Sync"))] as [(String, CGFloat, String)] {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(identifier))
             column.width = width; column.title = label
             table.addTableColumn(column)
@@ -87,8 +87,8 @@ final class LocalLibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate
         table.reloadData()
         let pending = records.filter(library.store.pending).count
         status.stringValue = library.isActive
-            ? "Current queue · \(records.count) records · \(pending) pending"
-            : "\(library.label) · \(records.count) records · Read only. Select records to merge."
+            ? jxText("Current queue · %1$@ records · %2$@ pending", records.count, pending)
+            : jxText("%1$@ · %2$@ records · Read only. Select records to merge.", library.label, records.count)
         updateMergeButton()
     }
 
@@ -97,7 +97,7 @@ final class LocalLibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate
         let eligible = !target.isActive && Connection.current.identity != nil && table.selectedRowIndexes.count > 0
         mergeButton.isEnabled = eligible
         mergeButton.title = table.selectedRowIndexes.count > 1
-            ? "Merge \(table.selectedRowIndexes.count) records" : "Merge selection"
+            ? jxText("Merge %1$@ records", table.selectedRowIndexes.count) : jxText("Merge selection")
     }
 
     @objc private func revealLibrary() {
@@ -110,13 +110,13 @@ final class LocalLibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate
         guard !ids.isEmpty else { return }
         // Confirm the merge separately from selecting records.
         let confirm = NSAlert()
-        confirm.messageText = "Merge \(ids.count) records into the paired library?"
-        confirm.informativeText = "Jianxiang copies the files to this library. The source records in \(source.label) stay intact."
-        confirm.addButton(withTitle: "Merge"); confirm.addButton(withTitle: "Cancel")
+        confirm.messageText = jxText("Merge %1$@ records into the paired library?", ids.count)
+        confirm.informativeText = jxText("Jianxiang copies the files to this library. The source records in %1$@ stay intact.", source.label)
+        confirm.addButton(withTitle: jxText("Merge")); confirm.addButton(withTitle: jxText("Cancel"))
         guard confirm.runModal() == .alertFirstButtonReturn else { return }
         do {
             let merged = try activeStore.merge(ids, from: source.store)
-            status.stringValue = "Merged \(merged.count) records and copied their files."
+            status.stringValue = jxText("Merged %1$@ records and copied their files.", merged.count)
             onMerged(merged.count)
             loadSelected()
         } catch { status.stringValue = error.localizedDescription }
@@ -129,7 +129,7 @@ final class LocalLibraryView: NSView, NSTableViewDataSource, NSTableViewDelegate
         switch column?.identifier.rawValue {
         case "when": text = RecordLabels.localTime(record.capturedAt)
         case "kind": text = RecordLabels.kindName(record, parts: manifests[record.id])
-        case "sync": text = selectedLibrary.store.pending(record) ? "Pending" : "Synced"
+        case "sync": text = selectedLibrary.store.pending(record) ? jxText("Pending") : jxText("Synced")
         default: text = RecordLabels.title(record, store: selectedLibrary.store, manifest: manifests[record.id])
         }
         let cell = NSTextField(labelWithString: text)

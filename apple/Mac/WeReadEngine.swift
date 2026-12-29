@@ -32,8 +32,8 @@ struct WRBook: Identifiable, Codable, Equatable {
     var fetched = ""
     var remote: Int { lines + thoughts }
     var revision: String { "\(sort)/\(lines)/\(thoughts)" }
-    var display: String { title.isEmpty ? "Title pending · \(id.suffix(6))" : title }
-    var state: String { finished ? "Finished" : !years.isEmpty || lastRead > 0 ? "Read" : "In library" }
+    var display: String { title.isEmpty ? jxText("Title pending · %1$@", id.suffix(6)) : title }
+    var state: String { finished ? jxText("Finished") : !years.isEmpty || lastRead > 0 ? jxText("Read") : jxText("In library") }
     var timestamp: Int { max(lastRead,sort,notes.values.map(\.created).max() ?? 0) }
     var yearLabel: String { years.sorted().map(String.init).joined(separator: ", ") }
     mutating func enrich(_ info: WRObject) {
@@ -53,16 +53,58 @@ struct WRBook: Identifiable, Codable, Equatable {
             || notes.values.contains { $0.matches(term) }
     }
 }
+struct WRYearGap: Codable, Equatable {
+    let fingerprint: Int?
+    let code: Int?
+}
+
 struct WRLibrary: Codable {
     var account = ""
     var connected = false, automatic = true, bulk = false
     var checkedYears = [String:Int]()
+    // Optional for pre-3.3 libraries. New writes keep codes and years separate from labels.
+    var pendingYears: [String:WRYearGap]?
+    var failedYears: [Int] {
+        (pendingYears ?? [:]).keys.compactMap { Int($0) }.sorted(by: >)
+    }
+    var syncIssue: String {
+        let gaps = failedYears.map { year in
+            jxText("Books from %1$@ unavailable", year) + (pendingYears?[String(year)]?.code.map { WRFailure.remote($0).codeSuffix } ?? "")
+        }
+        return (gaps + [error]).filter { !$0.isEmpty }.joined(separator:", ")
+    }
     var books = [String:WRBook]()
     var lastSync = 0
     var lastCheck = 0
     var interrupted: Bool?
     var repairedInitialSync: Bool?
     var error = ""
+    // Import only the two exact legacy receipt formats. A year embedded in an
+    // unrelated error is never a retry target. Loading a library makes no requests.
+    mutating func importLegacyGaps(currentYear:Int) {
+        guard pendingYears == nil, !error.isEmpty else { return }
+        let formats = [
+            ("。已保存其余内容，可稍后重试。","、",#"^([0-9]{4}) 年书目暂不可用(?:（错误 (-?[0-9]{1,8})）)?$"#),
+            (". Other data saved. Try again later.",", ",#"^Books from ([0-9]{4}) unavailable(?: \(error (-?[0-9]{1,8})\))?$"#)
+        ]
+        for (suffix,separator,pattern) in formats where error.hasSuffix(suffix) {
+            guard let regex = try? NSRegularExpression(pattern:pattern) else { return }
+            var preserved = [String]()
+            var gaps = [String:WRYearGap]()
+            for part in String(error.dropLast(suffix.count)).components(separatedBy:separator) {
+                let text = part as NSString
+                guard let match = regex.firstMatch(in:part,range:NSRange(location:0,length:text.length)),
+                      let year = Int(text.substring(with:match.range(at:1))), year >= 2015, year <= currentYear
+                else { preserved.append(part); continue }
+                let code = match.range(at:2)
+                gaps[String(year)] = WRYearGap(fingerprint:nil,code:code.location == NSNotFound ? nil : Int(text.substring(with:code)))
+            }
+            if !gaps.isEmpty {
+                pendingYears = gaps
+                error = preserved.joined(separator:separator)
+            }
+        }
+    }
     var stats: WRStats {
         var s = WRStats()
         for b in books.values {
@@ -93,19 +135,19 @@ enum WRFailure: Error, Equatable {
     case auth, account, blocked, gateway, remote(Int), partial(String), format(String), upgrade, storage, secret, file, network, busy
     var message: String {
         switch self {
-        case .auth: return "Authorization failed. Update your WeRead key in Settings."
-        case .account: return "Use the original account or remove its local reading data before switching accounts."
-        case .blocked: return "WeRead has limited requests. Progress saved. Try again later."
-        case .remote(let code): return "WeRead error \(code). Try again later."
+        case .auth: return jxText("Authorization failed. Update your WeRead key in Settings.")
+        case .account: return jxText("Use the original account or remove its local reading data before switching accounts.")
+        case .blocked: return jxText("WeRead has limited requests. Progress saved. Try again later.")
+        case .remote(let code): return jxText("WeRead error %1$@. Try again later.", code)
         case .partial(let details): return details
-        case .gateway: return "WeRead did not return this data. Check authorization or try again later."
-        case .format(let step): return "Incomplete \(step). Your data is intact. Try again later."
-        case .upgrade: return "WeRead requires a newer client. Update Jianxiang and try again."
-        case .storage: return "Check permissions and available space for the reading library."
-        case .secret: return "Keychain is unavailable. Unlock this Mac and reconnect."
-        case .file: return "Choose a complete JSON or JSONL notes export from weread-cli."
-        case .network: return "Connection lost. Progress saved. Reconnect to resume."
-        case .busy: return "Sync in progress. Try again later."
+        case .gateway: return jxText("WeRead did not return this data. Check authorization or try again later.")
+        case .format(let step): return jxText("Incomplete %1$@. Your data is intact. Try again later.", step)
+        case .upgrade: return jxText("WeRead requires a newer client. Update Jianxiang and try again.")
+        case .storage: return jxText("Check permissions and available space for the reading library.")
+        case .secret: return jxText("Keychain is unavailable. Unlock this Mac and reconnect.")
+        case .file: return jxText("Choose a complete JSON or JSONL notes export from weread-cli.")
+        case .network: return jxText("Connection lost. Progress saved. Reconnect to resume.")
+        case .busy: return jxText("Sync in progress. Try again later.")
         }
     }
     var isRequestFailure: Bool {
@@ -114,8 +156,12 @@ enum WRFailure: Error, Equatable {
         default: return false
         }
     }
+    var remoteCode: Int? {
+        if case .remote(let code) = self { return code }
+        return nil
+    }
     var codeSuffix: String {
-        if case .remote(let code) = self { return " (error \(code))" }
+        if case .remote(let code) = self { return jxText(" (error %1$@)", code) }
         return ""
     }
 }
@@ -201,26 +247,49 @@ final class WRSync {
         self.checkpoint = checkpoint
     }
     func authenticate() async throws {
-        report("Checking your WeRead account…")
+        report(jxText("Checking your WeRead account…"))
         let user = try await api.call("/user",[:])
         let id = str(user["userVid"])
-        guard !id.isEmpty, id != "0" else { throw WRFailure.format("account details") }
+        guard !id.isEmpty, id != "0" else { throw WRFailure.format(jxText("account details")) }
         let account = SHA256.hash(data:Data(("weread:" + id).utf8)).map { String(format:"%02x",$0) }.joined()
         guard library.account.isEmpty || library.account == account else { throw WRFailure.account }
         library.account = account
     }
-    func run(only: String? = nil, refresh: Bool = false) async throws {
+    private func fetchYear(_ y: Int, currentYear: Int, fingerprint: Int?) async throws {
+        report(jxText("Checking books from %1$@…", y))
+        guard let base = calendar.date(from:DateComponents(year:y,month:1,day:1))
+        else { throw WRFailure.format(jxText("Reading history")) }
+        let data = try await api.call("/readdata/detail",["mode":"annually","baseTime":Int(base.timeIntervalSince1970)])
+        try Task.checkCancellation()
+        guard data["shareInfo"] is WRObject || (data["shareInfo"] == nil && str(data["totalReadTime"]) == "0")
+        else { throw WRFailure.format(jxText("%1$@ book list", y)) }
+        try mergeHistory(data,year:y)
+        library.checkedYears[String(y)] = y == currentYear ? nil : fingerprint
+        library.pendingYears?[String(y)] = nil
+    }
+    func run(only: String? = nil, refresh: Bool = false, retryYear: Int? = nil) async throws {
+        let year = calendar.component(.year,from:Date(timeIntervalSince1970:TimeInterval(current)))
+        if let y = retryYear {
+            guard only == nil, !refresh, y >= 2015, y <= year,
+                  let gap = library.pendingYears?[String(y)] else { throw WRFailure.format(jxText("Reading history")) }
+            do {
+                try await fetchYear(y,currentYear:year,fingerprint:gap.fingerprint)
+            } catch let problem as WRFailure where problem.isRequestFailure {
+                library.pendingYears?[String(y)] = WRYearGap(fingerprint:gap.fingerprint,code:problem.remoteCode)
+                throw problem
+            }
+            return
+        }
         if let id = only {
-            guard var book = library.books[id] else { throw WRFailure.format("book list") }
-            report("Syncing highlights and thoughts…")
+            guard var book = library.books[id] else { throw WRFailure.format(jxText("book list")) }
+            report(jxText("Syncing highlights and thoughts…"))
             try await notes(&book)
             book.tracked = true
             library.books[id] = book
             return
         }
-        report("Checking your reading history…")
+        report(jxText("Checking your reading history…"))
         let overall = try await api.call("/readdata/detail", ["mode":"overall","baseTime":0])
-        let year = calendar.component(.year,from:Date(timeIntervalSince1970:TimeInterval(current)))
         func yearOf(_ stamp: Int) -> Int { calendar.component(.year,from:Date(timeIntervalSince1970:TimeInterval(stamp))) }
         let buckets = overall["readTimes"] as? WRObject ?? [:]
         var counts = [Int:Int]()
@@ -230,15 +299,16 @@ final class WRSync {
         }
         let registration = yearOf(seconds(overall["registTime"]))
         guard !counts.isEmpty || registration >= 2015 || overall["shareInfo"] != nil || overall["totalReadTime"] != nil
-        else { throw WRFailure.format("annual statistics") }
+        else { throw WRFailure.format(jxText("annual statistics")) }
         let registeredYear = (2015...year).contains(registration) ? registration : nil
         let firstBucket = counts.keys.min()
-        let start = min(registeredYear ?? firstBucket ?? 2015, firstBucket ?? year)
+        let earliestGap = library.failedYears.filter { $0 >= 2015 && $0 <= year }.min()
+        let start = min(registeredYear ?? firstBucket ?? 2015, firstBucket ?? year, earliestGap ?? year)
         var issues = [String]()
         try mergeHistory(overall,year:nil)
         var shelf = [String:WRObject]()
         let listing = try await api.call("/shelf/sync",[:])
-        guard let items = listing["books"] as? [WRObject] else { throw WRFailure.format("bookshelf") }
+        guard let items = listing["books"] as? [WRObject] else { throw WRFailure.format(jxText("bookshelf")) }
         for item in items {
             let id = str(item["bookId"])
             guard !id.isEmpty else { continue }
@@ -250,19 +320,14 @@ final class WRSync {
         for y in (start...year).reversed() {
             let checked = library.checkedYears[String(y)]
             let fingerprint = counts[y] ?? -1
-            if !refresh && y < year && checked == fingerprint { continue }
-            report("Checking books from \(y)…")
-            let base = calendar.date(from:DateComponents(year:y,month:1,day:1))!
+            let pending = library.pendingYears?[String(y)] != nil
+            if !refresh && !pending && y < year && checked == fingerprint { continue }
             do {
-                let data = try await api.call("/readdata/detail",["mode":"annually","baseTime":Int(base.timeIntervalSince1970)])
-                guard data["shareInfo"] is WRObject || (num(data["totalReadTime"]) == 0 && data["totalReadTime"] != nil)
-                else { throw WRFailure.format("\(y) book list") }
-                try mergeHistory(data,year:y)
-                library.checkedYears[String(y)] = y == year ? nil : fingerprint
+                try await fetchYear(y,currentYear:year,fingerprint:fingerprint)
             } catch let error as WRFailure where error.isRequestFailure {
-                // A missing historical year cannot invalidate other years or block personal notes.
-                if y == year || counts[y,default:0] > 0 || (registeredYear != nil && y >= registeredYear!) {
-                    issues.append("Books from \(y) unavailable" + error.codeSuffix)
+                if pending || y == year || counts[y,default:0] > 0 || (registeredYear.map { y >= $0 } ?? false) {
+                    if library.pendingYears == nil { library.pendingYears = [:] }
+                    library.pendingYears?[String(y)] = WRYearGap(fingerprint:fingerprint,code:error.remoteCode)
                 }
             }
         }
@@ -277,12 +342,12 @@ final class WRSync {
             try await notebooks()
             catalogueReady = true
         } catch let error as WRFailure where error.isRequestFailure {
-            issues.append("Incomplete notebook list" + error.codeSuffix)
+            issues.append(jxText("Incomplete notebook list") + error.codeSuffix)
         }
         try await checkpoint(library)
         let unknown = library.books.values.filter { $0.title.isEmpty }.map(\.id).sorted()
         for (index,id) in unknown.enumerated() {
-            report("Reading titles · \(index + 1) / \(unknown.count)")
+            report(jxText("Reading titles · %1$@ / %2$@", index + 1, unknown.count))
             do {
                 let item = try await api.call("/book/info",["bookId":id])
                 let book = (item["book"] as? WRObject) ?? item
@@ -294,20 +359,23 @@ final class WRSync {
         let todo = library.books.values.filter {
             catalogueReady && ($0.tracked || (library.bulk && $0.remote > 0)) && (refresh || $0.fetched != $0.revision)
         }.sorted { $0.sort > $1.sort }
+        var notesFailed = false
         for (index,var book) in todo.enumerated() {
-            report("Syncing notes · \(index + 1) / \(todo.count)")
+            report(jxText("Syncing notes · %1$@ / %2$@", index + 1, todo.count))
             do {
                 try await notes(&book)
                 library.books[book.id] = book
             } catch let error as WRFailure where error.isRequestFailure {
-                if !issues.contains(where:{ $0.hasPrefix("Some notes") }) {
-                    issues.append("Some notes unavailable" + error.codeSuffix)
+                if !notesFailed {
+                    notesFailed = true
+                    issues.append(jxText("Some notes unavailable") + error.codeSuffix)
                 }
             }
             if index % 5 == 4 { try await checkpoint(library) }
         }
-        if !issues.isEmpty {
-            throw WRFailure.partial(issues.joined(separator:", ") + ". Other data saved. Try again later.")
+        library.error = issues.joined(separator:", ")
+        if !library.syncIssue.isEmpty {
+            throw WRFailure.partial(library.syncIssue + jxText(". Other data saved. Try again later."))
         }
         library.lastSync = current
     }
@@ -316,7 +384,7 @@ final class WRSync {
         for key in ["hadReadingBookIds","finishReadingBookIds"] {
             if let raw = share[key], !(raw is NSNull) {
                 guard let ids = raw as? [Any], ids.allSatisfy({ !str($0).isEmpty }) else {
-                    throw WRFailure.format("Reading history")
+                    throw WRFailure.format(jxText("Reading history"))
                 }
             }
         }
@@ -337,14 +405,14 @@ final class WRSync {
         repeat {
             var args: WRObject = ["count":20]
             if cursor != 0 { args["lastSort"] = cursor }
-            report("Checking notebooks · \(ids.count) found")
+            report(jxText("Checking notebooks · %1$@ found", ids.count))
             let page = try await api.call("/user/notebooks",args)
-            guard let rows = page["books"] as? [WRObject] else { throw WRFailure.format("notebook list") }
+            guard let rows = page["books"] as? [WRObject] else { throw WRFailure.format(jxText("notebook list")) }
             expected = max(expected,num(page["totalBookCount"]))
             for row in rows {
                 let info = row["book"] as? WRObject ?? [:]
                 let id = str(row["bookId"] ?? info["bookId"])
-                guard !id.isEmpty else { throw WRFailure.format("notebook details") }
+                guard !id.isEmpty else { throw WRFailure.format(jxText("notebook details")) }
                 guard ids.insert(id).inserted else { continue }
                 var b = library.books[id] ?? WRBook(id:id)
                 b.enrich(info)
@@ -357,21 +425,21 @@ final class WRSync {
                 }
             }
             if !flag(page["hasMore"]) {
-                guard ids.count >= expected else { throw WRFailure.format("notebook page") }
+                guard ids.count >= expected else { throw WRFailure.format(jxText("notebook page")) }
                 break
             }
             try await checkpoint(library)
             cursor = num(rows.last?["sort"])
-            guard cursor > 0, seen.count < 10_000, seen.insert(cursor).inserted else { throw WRFailure.format("notebook page") }
+            guard cursor > 0, seen.count < 10_000, seen.insert(cursor).inserted else { throw WRFailure.format(jxText("notebook page")) }
         } while true
     }
     private func notes(_ b: inout WRBook) async throws {
         let marks = try await api.call("/book/bookmarklist",["bookId":b.id])
-        guard let rows = marks["updated"] as? [WRObject] else { throw WRFailure.format("highlights") }
+        guard let rows = marks["updated"] as? [WRObject] else { throw WRFailure.format(jxText("highlights")) }
         var chapter = [String:String]()
         for ch in marks["chapters"] as? [WRObject] ?? [] { chapter[str(ch["chapterUid"])] = str(ch["title"]) }
         for m in rows where num(m["type"]) == 1 && !str(m["markText"]).isEmpty {
-            guard !str(m["bookmarkId"]).isEmpty, ["",b.id].contains(str(m["bookId"])) else { throw WRFailure.format("highlight metadata") }
+            guard !str(m["bookmarkId"]).isEmpty, ["",b.id].contains(str(m["bookId"])) else { throw WRFailure.format(jxText("highlight metadata")) }
             let id = "highlight:" + str(m["bookmarkId"])
             b.notes[id] = WRNote(id:id,thought:false,content:str(m["markText"]),quote:"",
                                 chapter:chapter[str(m["chapterUid"])] ?? "",created:seconds(m["createTime"]))
@@ -379,13 +447,13 @@ final class WRSync {
         var cursor = 0, seen = Set<Int>(), reviewIDs = Set<String>(), expected = 0
         repeat {
             let page = try await api.call("/review/list/mine",["bookid":b.id,"count":20,"synckey":cursor])
-            guard let reviews = page["reviews"] as? [WRObject] else { throw WRFailure.format("thoughts") }
+            guard let reviews = page["reviews"] as? [WRObject] else { throw WRFailure.format(jxText("thoughts")) }
             expected = max(expected,num(page["totalCount"]))
             for wrapper in reviews {
-                guard let review = wrapper["review"] as? WRObject else { throw WRFailure.format("thought content") }
+                guard let review = wrapper["review"] as? WRObject else { throw WRFailure.format(jxText("thought content")) }
                 let source = str(review["reviewId"] ?? wrapper["reviewId"])
                 let text = str(review["content"])
-                guard !source.isEmpty, ["",b.id].contains(str(review["bookId"])) else { throw WRFailure.format("thought metadata") }
+                guard !source.isEmpty, ["",b.id].contains(str(review["bookId"])) else { throw WRFailure.format(jxText("thought metadata")) }
                 reviewIDs.insert(source)
                 if text.isEmpty { continue }
                 let id = "review:" + source
@@ -394,11 +462,11 @@ final class WRSync {
                     created:seconds(review["createTime"]))
             }
             if !flag(page["hasMore"]) {
-                guard reviewIDs.count >= expected else { throw WRFailure.format("thought page") }
+                guard reviewIDs.count >= expected else { throw WRFailure.format(jxText("thought page")) }
                 break
             }
             cursor = num(page["synckey"])
-            guard cursor > 0, seen.count < 10_000, seen.insert(cursor).inserted else { throw WRFailure.format("thought page") }
+            guard cursor > 0, seen.count < 10_000, seen.insert(cursor).inserted else { throw WRFailure.format(jxText("thought page")) }
         } while true
         b.fetched = b.revision
     }
@@ -443,7 +511,13 @@ struct WRDisk {
     private var file: URL { root.appendingPathComponent("library.json") }
     func load() throws -> WRLibrary {
         guard FileManager.default.fileExists(atPath:file.path) else { return WRLibrary() }
-        do { return try JSONDecoder().decode(WRLibrary.self,from:Data(contentsOf:file)) }
+        do {
+            var value = try JSONDecoder().decode(WRLibrary.self,from:Data(contentsOf:file))
+            var calendar = Calendar(identifier:.gregorian)
+            calendar.timeZone = TimeZone(identifier:"Asia/Shanghai")!
+            value.importLegacyGaps(currentYear:calendar.component(.year,from:Date()))
+            return value
+        }
         catch { throw WRFailure.storage }
     }
     func save(_ library: WRLibrary) throws {
@@ -456,7 +530,7 @@ struct WRDisk {
             // Aggregate-only local receipt. No API material, identifiers or text.
             let summary = Receipt(counts:library.stats,lastSync:library.lastSync,lastCheck:library.lastCheck,
                                   connected:library.connected,automatic:library.automatic,bulk:library.bulk,
-                                  issue:library.error,interrupted:library.interrupted ?? false)
+                                  issue:library.syncIssue,interrupted:library.interrupted ?? false)
             let receipt = root.appendingPathComponent("status.json")
             try JSONEncoder().encode(summary).write(to:receipt,options:.atomic)
             try fm.setAttributes([.posixPermissions:0o600],ofItemAtPath:receipt.path)

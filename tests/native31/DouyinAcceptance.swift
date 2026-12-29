@@ -108,7 +108,13 @@ enum DouyinAcceptance {
         let mixedEditor = mixedView.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTextView }.first!
         let table = mixedView.subviews.compactMap { ($0 as? NSScrollView)?.documentView as? NSTableView }.first!
         try expect(mixedEditor.string.contains(text.text!) && mixedEditor.string.contains(page.author), "note and video")
+        mixedEditor.setSelectedRange((mixedEditor.string as NSString).range(of:text.text!))
+        try expect(mixedView.citationMarkdown() == nil,"never quote a private note")
+        mixedEditor.setSelectedRange((mixedEditor.string as NSString).range(of:"山顶"))
+        let md = mixedView.citationMarkdown() ?? ""
+        try expect(md.contains("> 山顶") && md.contains(page.author) && md.contains("Douyin caption") && !md.contains(text.text!),"selected caption only")
         table.selectRowIndexes(IndexSet(integer:1),byExtendingSelection:false)
+        try expect(mixedView.citationMarkdown() == nil,"clear quote on link change")
         try expect(mixedEditor.string.contains("example.org") && !mixedEditor.string.contains(page.author), "switch link")
         let legacy = try store.link(direct,source:"test")
         let old = IndexedLink.links(store,legacy)[0]

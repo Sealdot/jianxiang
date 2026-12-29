@@ -21,7 +21,7 @@ bash tests/native43/run.sh
 .venv/bin/python tests/native43/roundtrip.py
 ```
 
-The Mac suite compiles one binary and runs the six checks in separate temporary homes. Pass `timeline`, `capture`, `appearance`, `weread`, `wechat` or `douyin` to run one group. The default run uses local fixtures only. The [Mac workflow](../.github/workflows/mac.yml) checks each relevant pull request, builds a universal archive and verifies it after extraction. A newer commit supersedes an older run on that pull request. Verify the merged Git tree matches the tested head before publishing the download.
+The Mac suite checks the English and Simplified Chinese resource keys and argument positions, compiles one binary and runs the six checks in separate temporary homes. Pass `timeline`, `capture`, `appearance`, `weread`, `wechat` or `douyin` to run one group. The default run uses local fixtures only. The [Mac workflow](../.github/workflows/mac.yml) checks each relevant pull request, builds a universal archive and verifies it after extraction. A newer commit supersedes an older run on that pull request. Verify the merged Git tree matches the tested head before publishing the download.
 
 The browser checks use Playwright Core and an installed Chrome. Set `CHROME_PATH` for the paired walkthrough and `JX_CHROME` for the offline walkthrough if the browser is outside the standard macOS Applications directory. The Swift probes require macOS and Xcode. The capture probe runs without presenting a window.
 
@@ -30,9 +30,10 @@ The browser checks use Playwright Core and an installed Chrome. Set `CHROME_PATH
 | Service | Six tests covering 60 classification examples, alternative markers, long headlines, original versions, restart, competing changes, scope checks, deleted links, duplicate card names and filtering before pagination. |
 | Paired web | Capture a new passage, reload, verify six entries, remove and restore a matching book, sort and undo. Check for horizontal overflow at 1100 and 390 pixels. |
 | Independent browser | Test focus, composition, line breaks, draft recovery, drops or attachments, suggestions, manual classification, stars and search with no service writes. |
+| Mac retrieval | Exercise search, filters, both at once and opening a selected result. Verify quote boundaries, switching links, stale text and a private test pasteboard. |
 | Mac capture | Check panel placement, initial focus, transient focus loss, user-initiated focus changes, disabled empty saves, draft handoff to the timeline, attachment controls, Return, keypad Enter, modifiers, composition routing, Escape, separate IDs, rollback, missing originals and conflict recovery. |
 | Appearance and readers | Check light and dark controls, saved and unsaved states, narrow windows, article position, short posts, restricted pages and video attribution. |
-| WeRead | Simulate a failed year, a missing page, an account change, repeated imports, a lost acknowledgement, a restart and cancellation. Verify partial data remains searchable. |
+| WeRead | Read legacy failure receipts in both languages. Verify a retry only checks the account and requests the affected year. Preserve unrelated problems and the previous full sync time. Simulate a failed year, a missing page, an account change, repeated imports, a lost acknowledgement, a restart and cancellation. Verify partial data remains searchable. |
 | Transcript experiment | Check verbatim quotes, offsets, timestamps, decimal boundaries, short steps, stale references and abstention using fictional text. |
 | Native timeline | Check 47 assertions on classification, matching, local decisions, persistence, scope and conflict handling with synthetic stores. |
 
