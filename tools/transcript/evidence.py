@@ -67,6 +67,8 @@ _WORDS = re.compile(r"[a-z]{2,}|[一-龥]+", re.I)
 _FILLER = set("这个 那个 这里 这样 其实 一个 现在 因为 就是 我们 你们 他的 它的 然后 所以 有一 大家 可以 没有 一下 怎么 什么 这种 但是 还是 也是 真的 视频 朋友 时候 一些 知道 这是 他们 如果 里面 那么 自己 进行 非常".split())
 
 
+_ITEM = re.compile(r"第[一二三四五六七八九十0-9]+[种个件台款张组]|(?:这|那|另一|一)[种个件台款张组]|接着看|再看|换成")
+_GENERIC_MEASURES = set("分别 尺寸 用时 花费 总共 总计 长度 宽度 高度 平均 价格 时间 直径 大概 左右 大约 需要 只有 两个 一个 第一 第二 第三 第一款 是在 还是 它是 对于 那个 一共 应该 目前 约为 到了 这个".split())
 _PROMPT_WORDS = set("如何 怎样 具体 什么 哪些 这个 哪个 哪种 为什么 作者 口播 如何 怎么 提到 说了 做了 这段 以及 是否 需要 依据 描述 什么的".split())
 
 
@@ -376,6 +378,65 @@ class Transcript:
             pool[left, right].append(cue)
         return pool
 
+    def _subject_pair(self, leader):
+        """Separate two recurring labels from a preceding, unrelated measurement."""
+        text = self._text
+        left, right = leader
+        # Only reconsider a passage that already mixes two measurements.
+        numbers = list(_QUANTITY.finditer(text, left, min(len(text), right + MAX_WINDOW)))
+        if len(numbers) < 3 or numbers[1].end() > right:
+            return None
+        old, first, second = numbers[:3]
+        if not 25 <= second.start() - first.start() <= MAX_WINDOW:
+            return None
+        units = {_fold(re.sub(_NUM, "", m.group())) for m in (first, second)}
+        if len(units) > 1 and not any(units <= group for group in (
+                {"毫米", "厘米", "米", "千米", "公里"}, {"毫秒", "秒", "分钟", "小时"},
+                {"克", "千克", "公斤", "毫克"}, {"毫升", "升"}, {"元", "万元", "亿元"})):
+            return None
+
+        def labels(start, end):
+            return set(_terms(text[max(start, end-18):end])) - _GENERIC_MEASURES
+
+        def heading(start, pos):
+            markers = list(_ITEM.finditer(text, max(start, pos-16), pos))
+            return markers[-1].start() if markers else pos
+
+        common = labels(old.end(), first.start()) & labels(first.end(), second.start())
+        common -= labels(0, old.start())
+        if not common:
+            return None
+        # An ASR pause can separate the two passages. It must never occur
+        # within a quotation, even when the same label appears on both sides.
+        lo, hi = self._regions[bisect.bisect_right(self._cuts, first.start())]
+        lo2, hi2 = self._regions[bisect.bisect_right(self._cuts, second.start())]
+        if second.end() > hi2 or (lo != lo2 and hi != lo2):
+            return None
+        for word in sorted(common, key=lambda w: (-len(w), w)):
+            x = text.rfind(word, old.end(), first.start())
+            y = text.rfind(word, max(lo2, first.end()), second.start())
+            if x < 0 or y < 0:
+                continue
+            a = heading(old.end(), x)
+            b = heading(max(first.end(), lo2), y)
+            if b - lo2 < 16:
+                b = lo2
+            end = min(hi, b)
+            i = bisect.bisect_left(self._clauses, second.end()+12)
+            c = min(hi2, b + MAX_WINDOW, self._clauses[i] if i < len(self._clauses) else hi2)
+            if not (24 <= end-a <= MAX_WINDOW and first.end() <= end
+                    and second.end() <= c and c-b >= 24):
+                continue
+            pair = ((a, end), (b, c))
+            if any(lo_ < pos < hi_ and self._unsafe_edge(pos, lo_, hi_)
+                   for span, (lo_, hi_) in zip(pair, [(lo, hi), (lo2, hi2)]) for pos in span):
+                continue
+            if any(_NOISE.search(text, u, v) or _WEAK_END.search(text[u:v])
+                   or len(_QUANTITY.findall(text, u, v)) != 1 for u, v in pair):
+                continue
+            return pair
+        return None
+
     def _context_spans(self):
         """Candidate intervals split on meaning before timestamps, never across a long pause."""
         text = self._text
@@ -522,6 +583,19 @@ class Transcript:
                         score += 3
                 return score, -span[0]
             a, b = max(spans, key=priority)
+            if query is None and len(result) < 2:
+                pair = self._subject_pair((a, b))
+                if pair:
+                    # Replace both slots together. Never leave a comparison
+                    # half assembled next to a passage on a different topic.
+                    result = [dict(start=u, signals={"comparison", "quantity"},
+                                   review=self._warnings(u, v), parts=self._parts(u, v))
+                              for u, v in pair]
+                    previous = pair[0]
+                    used = set(_terms(self._text[pair[0][0]:pair[0][1]]))
+                    spans = {s: value for s, value in spans.items()
+                             if all(s[1] <= u or s[0] >= v for u, v in pair)}
+                    continue
             _, signals, terms = spans[a, b]
             if not result:
                 previous = (a, b)

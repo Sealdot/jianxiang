@@ -173,6 +173,26 @@ class Selection(unittest.TestCase):
 
 
 class Context(unittest.TestCase):
+    def test_pair_keeps_subjects_attached_to_their_measurements(self):
+        a = ("明信片外盒宽 95 毫米，适合旧的相册。换个展架看一下背面。"
+             "一个木质笔盒标准宽 13 厘米，适合短铅笔，里面留有额外的空隙，摆放的时候记得把铅笔先推进去再按下盖子。")
+        b = "另一款金属笔盒宽 160 毫米，侧边有凹槽，可以收纳较长的铅笔。"
+        src = Transcript([dict(start=0, words=a), dict(start=60, words=b)])
+        pair = src.select(2)
+        self.assertEqual(flattened(pair), [a[a.index("一个木质"):], b])
+        self.assertEqual(flattened(src.select(1)), flattened(pair)[:1])
+        for n, item in enumerate(pair["items"]):
+            self.assertEqual([src.resolve(part)["block"] for part in item["parts"]], [n])
+            self.assertIn("verify_names_and_units", item["review"])
+        self.assertEqual(flattened(src.select())[:2], flattened(pair))
+
+    def test_incompatible_units_or_labels_do_not_form_a_pair(self):
+        a = "相册宽 19 厘米，摆在前方的架子上。一个皮制书套宽 15 厘米，背面有压纹，有边缘装饰，采用双线缝制。"
+        for b in ["另一款布制书套重 37 克，带有流苏，需要手洗晾干。",
+                  "另一款笔袋规格为 190 毫米，能放下带有尾夹的钢笔。"]:
+            idx = Transcript([dict(start=0, words=a), dict(start=61, words=b)])
+            self.assertIsNone(idx._subject_pair((0, len(a))))
+
     def test_complete_reason_across_blocks_and_qualifier(self):
         lines = ["我建议先保存源文件。", "因为压缩后无法恢复图层。", "除非已经备份，", "否则不要直接替换原稿。"]
         idx = Transcript(speech(*lines))
