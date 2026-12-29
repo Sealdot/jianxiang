@@ -173,6 +173,129 @@ class Selection(unittest.TestCase):
 
 
 class Context(unittest.TestCase):
+    def test_long_recording_retains_reported_outcome(self):
+        start = "之前温室的雨水桶经常溢水，我把温室的雨水桶接到了一个备用水箱。"
+        result = "最终温室的雨水桶不再溢水，备用水箱里的水还可以留着浇花。"
+        aside = "再来看玻璃门旁边的标志，走廊上每周都会换一张植物说明卡。" * 66
+        index = Transcript(speech(start, aside, result))
+        self.assertIn(start, index.overview()["lines"][0])
+        self.assertIn(result, index.overview()["lines"][1])
+
+    def test_long_explanation_links_a_reason_to_a_late_exception(self):
+        claim = "我建议把室内橡木架直接上蜡，保留橡木的原色，室内的木架也容易保养。"
+        reason = "因为橡木架表面打蜡之后不容易沾上灰尘，用软布擦去浮灰就足够了。"
+        limit = "但是这个办法只适合室内橡木架，放在室外的木架不能只靠上蜡防水。"
+        other = "随后记录下一次检查的日期和陈列室的布置方式。" * 32
+        src = Transcript(speech(claim, other, reason, other, limit, other))
+        view = src.overview()
+        self.assertIn(claim, view["lines"][0])
+        self.assertIn("不容易沾上灰尘", view["lines"][1])
+        self.assertIn("不能只靠上蜡防水", view["lines"][1])
+
+    def test_commentary_follows_the_described_sample(self):
+        demo = "A long reading sample using several different words to check speech clarity. "
+        a = "第一台收音机的音色偏亮，播报新闻时语速较快，下面播放一段收音机样音。"
+        b = "第二台收音机的音色偏柔和，播放讲解时语速较慢，接下来听第二段收音机样音。"
+        c = "我推荐第二台收音机听讲解，因为音色较柔和，长时间收听更舒服。"
+        source = a + demo + b + demo + c + demo + "下面再聊另一款音箱，缺点是太重。"
+        src = Transcript(speech(source))
+        self.assertEqual(src.overview()["lines"], [a, b+" … "+c])
+        other = "这份清单需要打印出来，送到资料室放进纸箱，在外面贴上编号。"
+        self.assertFalse(Transcript(speech(source.replace(b, other)))._alternating())
+
+    def test_alternating_sources_do_not_lose_a_negative_preamble(self):
+        demo = "Here is a long independent sample passage for the listening comparison. "
+        a = "这款书架音箱的低音比较沉，接下来听书架音箱在小房间的表现。"
+        b = "另一款书架音箱的低音没那么沉，在小房间表现也不一样。" * 4
+        c = "请注意我不是说低音越多越好。我推荐另一款书架音箱的前提是房间很小、桌面距离近、音量开得比较低。"
+        src = Transcript(speech(a, demo, b, demo, c, demo))
+        self.assertEqual(src.overview()["lines"], [a, b])
+        self.assertEqual(join_parts(src.overview()["folded"][0]["parts"]), c)
+
+    def test_bridge_keeps_the_intervening_action(self):
+        start = "今天说说浇水用的蓄水瓶如何摆放。把准备好的瓶子放稳。" * 5
+        middle = "一定要先把棉绳两端浸湿，接着把长的一端埋进花盆，另一端放入瓶底。"
+        end = "结果花盆的土一直保持湿润，因为棉绳在缓慢吸水。" * 8
+        src = Transcript(speech(start, middle, end))
+        view = src.overview()
+        self.assertEqual(len(view["lines"]), 2)
+        self.assertIn(middle, "".join(view["lines"]))
+        self.assertIn("保持湿润", "".join(view["lines"]))
+        self.assertTrue(all(len(s) <= MAX_WINDOW for s in view["lines"]))
+
+    def test_preview_never_loses_qualification_to_fill_a_gap(self):
+        start = "我建议先准备两份底稿，因为浸水后容易变形。" * 6
+        middle = "桌面需要垫上透明板，靠窗的纸张需要阴干。" * 9
+        end = "不过这个方法仅限薄纸，不能用于厚纸板。"
+        src = Transcript(speech(start, middle, end))
+        shown = "".join(src.overview()["lines"])
+        self.assertIn("我建议", shown)
+        self.assertIn("不能用于厚纸板", shown)
+
+    def test_separated_evidence_preserves_each_source(self):
+        detour = "店里窗台上摆着一排小松树，店员每周去搬一次花盆。" * 5
+        statements = [
+            "我认为旧书应该先修书脊，处理完书脊再装封面。因为书脊会影响开合，翻页时容易破损。",
+            "上次我把旧书换成了棉线装订，重新调整了书脊厚度，操作很费力。",
+            "结果翻了三百次也没有掉页，旧书开合明显改善。书脊也比原来的耐用。",
+            "不过这个办法只适合线装的旧书，不能用来处理散页，必须另外处理。",
+        ]
+        base = dict(speech=[dict(start=i*60, words=s+detour) for i, s in enumerate(statements)],
+                    scope="books", source={"title": "Repair", "url": "https://example.org/book"})
+        view = request(dict(base, action="preview"))
+        self.assertEqual(len(view["lines"]), 2)
+        self.assertEqual(view["notice"], "")
+        text = "".join(view["lines"])
+        for detail in ("因为书脊会影响开合", "换成了棉线装订", "没有掉页", "只适合线装"):
+            self.assertIn(detail, text)
+        for i, row in enumerate(view["visible"]):
+            line = view["lines"][i]
+            self.assertLessEqual(len(line), MAX_WINDOW)
+            first, second = row["parts"], row["following"]["parts"]
+            self.assertEqual(line, join_parts(first) + " … " + join_parts(second))
+            for j, refs in enumerate((first, second)):
+                quote = request(dict(base, action="quote", parts=refs))
+                self.assertEqual(quote["start"], 60 * (2*i+j))
+            with self.assertRaises(ValueError):
+                request(dict(base, action="quote", parts=first+second))
+        self.assertEqual(view, request(dict(base, action="preview", required="松树", old=["松树"])))
+
+    def test_missing_evidence_is_a_notice_not_a_quote(self):
+        view = Transcript(speech("呃，那个。")).overview()
+        self.assertEqual(view["visible"], [])
+        self.assertEqual(view["lines"], [])
+        self.assertIn("无法据此判断", view["notice"])
+
+    def test_recovery_and_outcome_despite_repeated_intro(self):
+        intro = "说起印刷店，同一批纸张总是会卡住，最开始我也很头疼。" * 8
+        process = "有一次我把印刷机拆开，换成了带沟槽的进纸轮，重新调好了进纸轮压力。"
+        detail = "那天还在整理仓库里的旧纸箱和送货记录。" * 17
+        outcome = "结果连续印了三天，印刷机再也没有卡纸。旧进纸轮则留在备件柜里。"
+        src = Transcript(speech(intro, process, detail, outcome))
+        pair = flattened(src.select(2))
+        self.assertIn("换成了带沟槽的进纸轮", pair[0])
+        self.assertIn("再也没有卡纸", pair[1])
+        self.assertEqual(pair[:1], flattened(src.select(1)))
+
+    def test_claim_reason_and_qualification_across_silence(self):
+        claim = "我建议用棉纸保存干花，因为棉纸能吸走多余的水分，减轻花瓣黏连。"
+        caveat = "这个做法只适合干花，并不适用于鲜花，鲜花必须另外处理。"
+        src = Transcript([dict(start=0, words=claim + "同时带上一本画册。" * 22),
+                          dict(start=90, words="这些工具放在木盒里。" * 18 + caveat)])
+        pair = src.select()
+        first, second = flattened(pair)[:2]
+        self.assertIn(claim, first)
+        self.assertIn(caveat, second)
+        for i, item in enumerate(pair["items"][:2]):
+            self.assertEqual({src.resolve(p)["block"] for p in item["parts"]}, {i})
+
+    def test_brief_demo_does_not_invent_a_name(self):
+        text = "大家看这个位置，具体叫什么名字我记不清了。"
+        result = Transcript(speech(text)).select()
+        self.assertEqual(flattened(result), [text])
+        self.assertIn("check_visual", result["items"][0]["review"])
+        self.assertIn("verify_names_and_units", result["items"][0]["review"])
+
     def test_pair_keeps_subjects_attached_to_their_measurements(self):
         a = ("明信片外盒宽 95 毫米，适合旧的相册。换个展架看一下背面。"
              "一个木质笔盒标准宽 13 厘米，适合短铅笔，里面留有额外的空隙，摆放的时候记得把铅笔先推进去再按下盖子。")

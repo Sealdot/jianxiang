@@ -72,6 +72,33 @@ _GENERIC_MEASURES = set("分别 尺寸 用时 花费 总共 总计 长度 宽度
 _PROMPT_WORDS = set("如何 怎样 具体 什么 哪些 这个 哪个 哪种 为什么 作者 口播 如何 怎么 提到 说了 做了 这段 以及 是否 需要 依据 描述 什么的".split())
 
 
+# Distinguish an actual change from a promise ("就可以"), and an exception
+# from a generic transition ("但是"). These are retrieval cues only.
+_CHAIN = {
+    "scene": r"原先|原本|当初|我曾|上次|之前|当时|最早|过去|有一次|那次|有一位|有个|一开始|起初|开始时|举个|比如|就拿|本来|头一回|最初|本身是|碰到|遇到|难题|苦恼|尝试|试了|实测",
+    "method": r"通过|用了|用的是|我用|换成|改成|换了|采用|尝试|试着|试了|试过|做了|操作|做法|办法|方式|利用|于是|后来|我们把|我把|决定|我先|实际做|处理|交给|拆成|先将|先把|再把|让它|让他|改用|改为|去做|开始用|开始做|重新|调整|替换|改造|测试了|接入|我就|我们就",
+    "outcome": r"结果|最后发现|后来发现|才发现|最终|没想到|现在已经|自从|变成|证明|做完|完成了|效果|带来|解决了|发现了|节约|节省|省了|降低|提高|提升|增加|减少|下降|多了|少了|再也|再没|成功|失败|终于|导致|实现了|变得|变为|做到了|只用了|只剩|只花|赚了|亏了|上升|翻了|增长|搞定|做出来|拿到了|跑通|得到了|出来了|有效|结局|从.{1,12}到[约近了\d一二三四五六七八九十]",
+    "claim": r"我认为|我觉得|我建议|我的建议|我不建议|我更|我个人|我选择|我选|我主张|我反对|我推荐|我坚持|我看[来法]|观点|我的理解|我的想法|我的看法|个人建议|在我看来|建议大家|结论|我想说|关键[是的]|最重要|核心[是在]|我的经验|我倾向|我想告诉|我相信|我不推荐|我宁愿|我不赞成|我不认同|我支持|我还是|我喜欢|最好是|我通常|我一般",
+    "basis": r"因为|原因|理由|之所以|为什么|有几个好处|好处是|优势|缺点|坏处|问题在|问题是|就在于|是由于|导致|意味着|本质|毕竟|根本在|价值在|相比之下|重要的是|基于|考虑到|决定了|所以我|这也是|而且会|在于|目的就是",
+    "bound": r"只有|仅限|除非|前提|不适合|并非|并不|不建议|有条件|要看|得看|注意|只在|未必|不能|不一定|取决于|不代表|不等于|不意味着|局限|例外|限制|反例|需要注意|别以为|否则|而不是|但是如果|但如果|如果.{1,26}(?:就|才|那么|的话)|至少要|必须|仅仅是|只适合|只适用于|不适用|也得|不包括|不保证|不能够|无法|还没|要是|尚未|仅凭|并没有|只能|未验证|没试过|不应该",
+}
+_CHAIN = {name: re.compile(expr) for name, expr in _CHAIN.items()}
+_BACKGROUND = _GENERIC_MEASURES | _FILLER | set("时候 这样 然后 还有 就能 其实 是我 发现 看到 知道 觉得 可能 就会 已经 非常 的话 今天 现在 怎么 你看 一种 就在 比如 为什么 下来 开始 之前 我们 朋友 一样 所以 对于 觉得 而且 一直 时间 那个".split())
+_GAP = " … "
+_SAMPLE = re.compile(r"[a-zA-Z][a-zA-Z ,’‘'\-\.\?\!]{35,}")
+_STORIES = (("scene", "method", "outcome"), ("claim", "basis", "bound"))
+_TRANSITIONS = re.compile(r"接下来讲|另一个话题|再讲一个|换个话题|第二个案例|另外一个例子|再看一个例子|另一个问题|话题回到")
+
+
+def _roles(text):
+    roles = set()
+    for key, regex in _CHAIN.items():
+        hit = regex.search(text)
+        if hit and hit.end() + 5 <= len(text):
+            roles.add(key)
+    return roles
+
+
 def _terms(text):
     """Literal fragments only, with repeated background phrases discounted."""
     for run in _WORDS.findall(text.lower()):
@@ -527,7 +554,7 @@ class Transcript:
             if pos < len(self._steps) and self._steps[pos] < b:
                 signals.add("step")
             if not signals:
-                if query is None and (not kinds or len(text) < 50):
+                if query is None and ((not kinds and not _roles(text)) or len(text) < 50):
                     continue
                 signals.add("context")
             repeated = {k for k in terms if counts[k] >= 2}
@@ -559,10 +586,86 @@ class Transcript:
                 rank += sum(12 + 18 / counts.get(term, 1) for term in sorted(hits))
                 yield (a, b), (rank, signals, hits)
 
+    def _narrative_pair(self, spans):
+        """Jointly rank two distinct passages. Bound the search even on long input."""
+        if len(spans) < 2 or len(self._text) <= 2 * MAX_WINDOW or self._steps:
+            return None
+        leader = max(spans, key=lambda s: spans[s][0])
+        if any("comparison" in tags and "quantity" in tags and score >= spans[leader][0]-8
+               for score, tags, _ in spans.values()):
+            return None
+        opening = set(_terms(self._text[:100])) - _GENERIC_MEASURES
+        roles, weight, by_role = {}, {}, defaultdict(list)
+        for s, (score, _, terms) in spans.items():
+            a, b = s
+            evidence = self._text[a:b]
+            tags = _roles(evidence)
+            if not tags:
+                continue
+            roles[s] = tags
+            weight[s] = (score * 0.4 + min(6, len(terms & opening)) +
+                         2 * (a == 0) + 2 * (b == len(self._text)) + (b-a) / 50)
+            for tag in tags:
+                by_role[tag].append(s)
+        turns = [m.start() for m in _TRANSITIONS.finditer(self._text)]
+        best, pair = -1, None
+        for chain in _STORIES:
+            required = set(chain)
+            core = required - {"scene", "bound"}
+            if not core <= by_role.keys():
+                continue
+            # Keep distinct neighborhoods for each role. Sliding the same
+            # window a few characters must not crowd out a distant outcome.
+            keep = set()
+            for tag in chain:
+                bins = set()
+                for s in sorted(by_role[tag], key=lambda s: (-weight[s], s)):
+                    if s[0] // 48 in bins:
+                        continue
+                    keep.add(s)
+                    bins.add(s[0] // 48)
+                    if len(bins) >= 12:
+                        break
+            choices = sorted(keep)
+            for i, left in enumerate(choices):
+                a, b = left
+                for right in choices[i+1:]:
+                    c, d = right
+                    if b > c or self._text[a:b] == self._text[c:d]:
+                        continue
+                    covered = (roles[left] | roles[right]) & required
+                    if not core <= covered:
+                        continue
+                    # Preserve both sides of a relationship. A repeated opening
+                    # is a poor substitute for an omitted cause or exception.
+                    first = roles[left] & covered
+                    last = roles[right] & covered
+                    if not ((first - last) or (last - first)):
+                        continue
+                    common = (spans[left][2] & spans[right][2]) - _GENERIC_MEASURES
+                    if chain == _STORIES[0] and "method" not in first and "outcome" not in last:
+                        continue
+                    if c-b > 300 and not common:
+                        continue
+                    if bisect.bisect_left(turns, b) < bisect.bisect_right(turns, c):
+                        continue
+                    if len(covered) == 2 and not common and c-b > 65:
+                        continue
+                    joint = weight[left] + weight[right] + min(6, len(common))
+                    joint += 14 * (len(covered) == 3) + 4 * bool(first-last and last-first)
+                    joint += 4 * (chain[0] in first and chain[-1] in last)
+                    joint += 6 * ("method" in first and "outcome" in last)
+                    joint += 3 * ("basis" in first and "bound" in last)
+                    joint += 3 * (c-b <= 50) - min(6, (c-b)/110)
+                    if joint > best:
+                        best, pair = joint, (left, right)
+        return pair
+
     def _contexts(self, limit, query=None):
         spans = dict(self._context_candidates(query))
         result, used = [], set()
         previous = None
+        story = self._narrative_pair(spans) if query is None else None
         while spans and len(result) < max(2, limit):
             def priority(span):
                 score, signals, terms = spans[span]
@@ -585,6 +688,8 @@ class Transcript:
             a, b = max(spans, key=priority)
             if query is None and len(result) < 2:
                 pair = self._subject_pair((a, b))
+                if not pair and story:
+                    a, b = story[len(result)]
                 if pair:
                     # Replace both slots together. Never leave a comparison
                     # half assembled next to a passage on a different topic.
@@ -631,7 +736,8 @@ class Transcript:
         n = len(text)
         if n > 2 * MAX_WINDOW or len(self._regions) != 1:
             return []
-        if n < 44 and not (_LINKS["view"].search(text) and _LINKS["why"].search(text)):
+        if (n < 44 and not (n >= 20 and (_VISUAL.search(text) or _UNCERTAIN.search(text)))
+                and not (_LINKS["view"].search(text) and _LINKS["why"].search(text))):
             return []
         if _NOISE.search(text) or _HOLLOW.fullmatch(text) or _WEAK_END.search(text):
             return []
@@ -703,6 +809,378 @@ class Transcript:
                     del pool[x, y]
         return dict(state="evidence" if chosen else "insufficient", items=chosen)
 
+
+    def _alternating(self):
+        """Keep the descriptions surrounding repeated, long foreign-language samples."""
+        text = self._text
+        if len(text) < 2*MAX_WINDOW:
+            return []
+        runs = []
+        for a, b in self._regions:
+            start = a
+            for example in _SAMPLE.finditer(text, a, b):
+                end = example.start()
+                while end > start and text[end-1].isspace():
+                    end -= 1
+                if 28 <= end-start <= MAX_WINDOW and not _NOISE.search(text, start, end):
+                    runs.append((start, end))
+                else:
+                    runs.clear()
+                start = example.end()
+                if len(runs) == 3:
+                    break
+            if len(runs) == 3:
+                break
+            runs.clear()
+        if len(runs) < 3:
+            return []
+        subjects = [set(_terms(text[a:b])) - _BACKGROUND for a, b in runs]
+        if min(len(subjects[0] & s) for s in subjects[1:]) < 2:
+            return []
+        # Only trim the last preamble at a clause or claim boundary.
+        # Do not skip the middle subject to fit a more distant recommendation.
+        (a, b), (c, d), (e, f) = runs
+        if not all(sum("\u3400" <= ch <= "\u9fff" for ch in text[i:j]) >= 16 for i, j in runs):
+            return []
+        if any(_WEAK_END.search(text[i:j]) for i, j in runs):
+            return []
+        room = MAX_WINDOW - (d-c) - len(_GAP)
+        starts = {e, *(m.start() for m in _CHAIN["claim"].finditer(text, e, f)),
+                  *(m.end() for m in _CLAUSE.finditer(text, e, f))}
+        for k in sorted(starts):
+            if (28 <= f-k <= room and not self._unsafe_edge(k, e, f)
+                    and not _QUALIFIER.search(text, e, k) and not _QUANTITY.search(text, e, k)):
+                return [[(a, b)], [(c, d), (k, f)]]
+        return [[(a, b)], [(c, d)], [(e, f)]]
+
+    def _bridge(self, picks):
+        """Keep a contiguous explanation if the middle would otherwise disappear."""
+        n = len(self._text)
+        if not (2 * MAX_WINDOW < n <= 8 * MAX_WINDOW) or self._steps or len(picks) < 2:
+            return []
+        first, second = picks[:2]
+        if all({"comparison", "quantity"} <= set(p["signals"]) for p in (first, second)):
+            return []
+        if n > MAX_WINDOW * 3 and any("visual_context" in item["signals"] for item in picks[:2]):
+            return []
+        refs = first["parts"], second["parts"]
+        selected = [(self._starts[r[0]["block"]] + r[0]["lo"],
+                     self._starts[r[-1]["block"]] + r[-1]["hi"]) for r in refs]
+        if selected[1][0] <= selected[0][1]:
+            return []
+        text = self._text
+        counts = Counter(_terms(text))
+        subject = set(_terms(text[:100])) - _BACKGROUND
+
+        def value(pair):
+            spans = [text[a:b] for a, b in pair]
+            sets = [set(_terms(s)) - _BACKGROUND for s in spans]
+            roles = set().union(*map(_roles, spans))
+            shared = sets[0] & sets[1]
+            key = {w for w in sets[0] | sets[1] if counts[w] > 1}
+            score = min(12, len(shared)) + min(10, len(key & subject)) + min(8, len(key)/3)
+            score += 3 * len(roles) + 5 * sum(set(c) <= roles for c in _STORIES)
+            score += sum(len(s) for s in spans)/50
+            score += sum(2 * bool(_QUANTITY.search(s)) + 2 * bool(_CONDITION.search(s)) for s in spans)
+            score += 3 * bool(set(roles) & {"basis", "outcome"})
+            score += 4 * (pair[0][0] < n/4)
+            return score
+
+        essential = set().union(*(_roles(text[a:b]) for a, b in selected)) & {"claim", "bound", "outcome"}
+        best = value(selected)
+        result = []
+        for lo, hi in self._regions:
+            if hi-lo < 240:
+                continue
+            edges = sorted({lo, hi, *(m.end() for m in _CLAUSE.finditer(text, lo, hi)),
+                            *(m.start() for m in _TURN.finditer(text, lo, hi))})
+            cuts = set(edges) | {lo + MAX_WINDOW, hi - MAX_WINDOW}
+            for mid in sorted(cuts):
+                if min(mid-lo, hi-mid) < 112 or self._unsafe_edge(mid, lo, hi):
+                    continue
+                a, b = max(lo, mid-MAX_WINDOW), min(hi, mid+MAX_WINDOW)
+                left = edges[bisect.bisect_left(edges, a)]
+                right = edges[bisect.bisect_right(edges, b)-1]
+                if left-a <= 20:
+                    a = left
+                if b-right <= 20:
+                    b = right
+                if any(lo < i < hi and self._unsafe_edge(i, lo, hi) for i in (a, b)):
+                    continue
+                if (_NOISE.search(text, a, b) or _WEAK_END.search(text[a:mid]) or _WEAK_END.search(text[mid:b])
+                        or _HOLLOW.fullmatch(text[a:mid]) or _HOLLOW.fullmatch(text[mid:b])):
+                    continue
+                if not essential <= (_roles(text[a:mid]) | _roles(text[mid:b])):
+                    continue
+                candidate = [(a, mid), (mid, b)]
+                bonus = 15 if n <= 3 * MAX_WINDOW else 0
+                score = value(candidate) + bonus
+                if score > best:
+                    best, result = score, candidate
+        return result
+
+    def _snippets(self):
+        """Safe short intervals, with space reserved for a gap on the same card."""
+        text = self._text
+        width = (MAX_WINDOW - len(_GAP)) // 2
+        for lo, hi in self._regions:
+            edges = {lo, hi}
+            edges.update(m.end() for m in _CLAUSE.finditer(text, lo, hi))
+            edges.update(m.start() for m in _TURN.finditer(text, lo, hi))
+            edges.update(lo+m.end() for m in re.finditer(r"\s+", text[lo:hi]))
+            edges.update(self._starts[bisect.bisect_left(self._starts, lo):bisect.bisect_left(self._starts, hi)])
+            for pattern in _CHAIN.values():
+                edges.update(m.start() for m in pattern.finditer(text, lo, hi))
+            cuts = sorted(p for p in edges if p in (lo, hi) or not self._unsafe_edge(p, lo, hi))
+            for i, a in enumerate(cuts):
+                j = bisect.bisect_right(cuts, a+width)-1
+                if j <= i:
+                    continue
+                b = cuts[j]
+                s = text[a:b]
+                if (b-a < 34 or _WEAK_END.search(s) or _NOISE.search(s)
+                        or _HOLLOW.fullmatch(s) or sum(c.isalpha() for c in s) < 12):
+                    continue
+                yield a, b, s
+
+    def _conclusion(self, items, *, measured=False):
+        """Prefer a substantive late result over two excerpts from the introduction."""
+        text = self._text
+        n = len(text)
+        if (not 10 * MAX_WINDOW < n <= 12000 or self._steps or len(items) < 2
+                or any({"comparison", "quantity"} <= set(it["signals"]) for it in items[:2])
+                or any("sequence" in it["signals"] for it in items[:2])):
+            return []
+        opening = set(_terms(text[:130])) - _BACKGROUND
+        # The last few sentences can be an unrelated call to action. Rank
+        # safe candidates in the closing discussion against an earlier one.
+        earlier, closing = [], []
+        for (a, b), (rank, signals, terms) in self._context_candidates():
+            if b-a < 95:
+                continue
+            words = text[a:b]
+            tags = _roles(words)
+            if _LINKS["result"].search(words):
+                tags.add("outcome")
+            if not tags:
+                continue
+            topics = terms - _BACKGROUND
+            value = rank * .25 + 2 * len(tags) + min(4, len(topics & opening))
+            if b >= n - 3 * MAX_WINDOW and tags & {"outcome", "bound", "claim", "basis", "method"}:
+                value += 5 * bool(tags & {"outcome", "bound", "claim"})
+                value += 4 * bool(_QUANTITY.search(words)) + 8 * (b == n)
+                closing.append((value, a, b, tags, topics))
+            if tags & {"method", "claim", "scene", "basis"}:
+                earlier.append((value, a, b, tags, topics))
+        current = set().union(*(_roles("".join(p["quote"] for p in row["parts"])) for row in items[:2]))
+        best, result = 0, []
+        for value, c, d, later, shared in sorted(closing, key=lambda z: -z[0])[:12]:
+            for score, a, b, first, terms in earlier:
+                overlap = terms & shared
+                if (c < b or len(overlap) < 2 or text[a:b] == text[c:d]
+                        or not (later - first) or not (first - later)):
+                    continue
+                if (current - first - later) & {"bound", "claim"}:
+                    continue
+                if measured and not ("method" in first and "outcome" in later and
+                                     (_QUANTITY.search(text, a, b) or _QUANTITY.search(text, c, d))):
+                    continue
+                pair = value + score + min(10, 2*len(overlap)) + 3 * (a < n/3)
+                pair += 5 * ("method" in first and "outcome" in later)
+                pair += 5 * ("basis" in first and bool(later & {"claim", "bound"}))
+                if pair > best:
+                    best, result = pair, [[(a, b)], [(c, d)]]
+        return result
+
+    def _distant(self, items):
+        """For multi-topic speech, anchor details to a premise and a later consequence."""
+        text = self._text
+        n = len(text)
+        if n < 10 * MAX_WINDOW or n > 12000 or self._steps or len(items) < 2:
+            return []
+        if (any("visual_context" in it["signals"] or {"procedure", "sequence"} <= set(it["signals"])
+                for it in items[:2]) or all({"comparison", "quantity"} <= set(it["signals"]) for it in items[:2])):
+            return []
+        start = next((s for s in self._context_spans() if s[0] == 0), None)
+        if not start:
+            return []
+        words = text[:start[1]]
+        terms = set(_terms(words)) - _BACKGROUND
+        setup = _roles(words)
+        if not setup and not _QUANTITY.search(words) and not _LINKS["compare"].search(words):
+            return []
+        # Retrieve an explanation and a qualification or outcome, each anchored
+        # in the opening subject. Keep both pieces related and in reading order.
+        pool = []
+        for a, b, s in self._snippets():
+            if a < start[1]:
+                continue
+            shared = (set(_terms(s)) - _BACKGROUND) & terms
+            tags = _roles(s)
+            if not tags:
+                continue
+            strength = (b-a)/14 + 2*len(tags) + min(8, 2*len(shared))
+            strength += 3*bool(_QUANTITY.search(s)) + 2*bool(_CONDITION.search(s))
+            pool.append((strength, a, b, tags, shared))
+        pool.sort(key=lambda z: (-z[0], z[1]))
+        best, result = 0, []
+        for score, a, b, tags, common in pool[:24]:
+            if not tags & {"method", "basis", "claim"}:
+                continue
+            for value, c, d, later, shared in pool[:32]:
+                if c < b or c < n/2 or not later & {"bound", "outcome"}:
+                    continue
+                if not (common and shared) or text[a:b] == text[c:d] or text[a:b] in words or text[c:d] in words:
+                    continue
+                union = setup | tags | later
+                if not any(set(chain) <= union for chain in _STORIES):
+                    continue
+                rank = score + value + 4 * d/n + 2 * len(shared & common)
+                rank += 5 * ("basis" in tags and "bound" in later)
+                rank += 5 * ("method" in tags and "outcome" in later)
+                if rank > best:
+                    best = rank
+                    result = [[(0, start[1])], [(a, b), (c, d)]]
+        return result
+
+    def _details(self, picks):
+        """Find short, independently citable passages for scattered explanations."""
+        n = len(self._text)
+        if not 2 * MAX_WINDOW < n <= 12000 or self._steps:
+            return []
+        if len(picks) >= 2 and all({"comparison", "quantity"} <= set(p["signals"]) for p in picks[:2]):
+            return []
+        text = self._text
+        topics = Counter(_terms(text))
+        opening = set(_terms(text[:112])) - _BACKGROUND
+        candidates = {}
+        for a, b, s in self._snippets():
+            tags = _roles(s)
+            if _QUANTITY.search(s):
+                tags.add("quantity")
+            if _LINKS["compare"].search(s):
+                tags.add("compare")
+            if _LINKS["action"].search(s):
+                tags.add("action")
+            if _SEQUENCE.search(s) or _ORDER.search(s):
+                tags.add("order")
+            terms = set(_terms(s)) - _BACKGROUND
+            shared = {w for w in terms if topics[w] > 1}
+            if not tags and not shared:
+                continue
+            quality = (b-a)/13 + (a in self._hard) + (b in self._hard)
+            quality += 2 * (a == 0 or b == n)
+            quality += min(5, len(shared) / 2) + min(4, len(shared & opening))
+            quality += 2 * len(tags) + 2 * bool(_CONDITION.search(s))
+            quality += 2 * bool(tags & {"outcome", "basis", "bound"})
+            candidates[a, b] = quality, tags, shared
+        # Prefer a distinct contribution at each location. Repetition alone
+        # should not allow one section to claim all four spaces.
+        selected, roles, covered = [], set(), set()
+        for _ in range(4):
+            def priority(key):
+                score, tags, words = candidates[key]
+                new = tags - roles
+                score += 6 * len(new) + min(4, len(words - covered) / 2)
+                for chain in _STORIES:
+                    if roles.intersection(chain) and new.intersection(chain):
+                        score += 4
+                if selected:
+                    dist = min(abs(key[0]-s[0]) for s in selected)
+                    score += min(4, dist/100) + min(4, len(words & covered))
+                return score, -key[0]
+            if not candidates:
+                return []
+            a, b = max(candidates, key=priority)
+            _, tags, words = candidates[a, b]
+            selected.append((a, b))
+            roles.update(tags)
+            covered.update(words)
+            candidates = {s: v for s, v in candidates.items() if (s[1] <= a or s[0] >= b)
+                          and text[s[0]:s[1]] != text[a:b]}
+        old = ["".join(p["quote"] for p in row["parts"]) for row in picks[:2]]
+        present = set().union(*(_roles(s) for s in old))
+        complete = [set(chain) for chain in _STORIES if set(chain) <= roles]
+        # Only split continuous evidence for a concrete gain. In particular,
+        # don't displace a visual instruction with snippets of the introduction.
+        if (present - roles) & {"claim", "bound", "outcome"}:
+            return []
+        missing = (roles - present) & _CHAIN.keys()
+        visual = any("visual_context" in p["signals"] for p in picks[:2])
+        enriched = bool(complete and missing) or ({"basis", "bound", "compare", "quantity"} <= roles
+                                                  and not visual and "claim" not in present)
+        if picks and all("comparison" in item["signals"] and "quantity" not in item["signals"]
+                         for item in picks[:2]):
+            return []
+        if len(picks) >= 2 and (not enriched or (visual and not roles >= {"basis", "claim", "bound"})):
+            return []
+        return sorted(selected)
+
+    def overview(self):
+        """Two display cards. Each cited passage retains its own location."""
+        result = self.select(3)
+        items = result["items"]
+        layout = self._alternating()
+        if not layout:
+            # For a measured change, give the action and the outcome a full
+            # card each. Keep the setup if it carries a distinct restriction.
+            summary = self._distant(items)
+            conclusion = self._conclusion(items, measured=bool(summary))
+            if summary and conclusion:
+                def scope(groups):
+                    return set().union(*(_roles(self._text[a:b]) for group in groups for a, b in group))
+                if (scope(summary) - scope(conclusion)) & {"bound", "claim"}:
+                    conclusion = []
+            layout = conclusion or summary
+        if not layout:
+            spans = self._bridge(items) or self._details(items)
+            if spans:
+                mid = len(spans) // 2
+                layout = [spans[:mid], spans[mid:]]
+        visible, folded = items[:2], items[2:]
+        if layout:
+            intervals = [iv for group in layout for iv in group]
+            def passage(a, b):
+                return dict(signals=["context"], review=self._warnings(a, b) + ["check_context"],
+                            parts=self._parts(a, b))
+            visible = []
+            for group in layout[:2]:
+                a, b = group[0]
+                row = passage(a, b)
+                if len(group) == 2:
+                    c, d = group[1]
+                    if b == c and b not in self._cuts:
+                        row = passage(a, d)
+                    else:
+                        row["following"] = passage(c, d)
+                visible.append(row)
+            folded = [passage(*layout[2][0])] if len(layout) > 2 else []
+            if not folded:
+                # Prefer a missing explanation to a second rendering of the
+                # same premise. A folded passage is never used in a blind read.
+                present = set().union(*(_roles(self._text[a:b]) for a, b in intervals))
+                picked = set().union(*(set(_terms(self._text[a:b])) for a, b in intervals)) - _BACKGROUND
+                def contribution(row):
+                    piece = "".join(p["quote"] for p in row["parts"])
+                    extra = _roles(piece) - present
+                    matches = set(_terms(piece)) & picked
+                    return bool(matches), len(extra), len(matches)
+                for row in items:
+                    refs = row["parts"]
+                    a = self._starts[refs[0]["block"]] + refs[0]["lo"]
+                    b = self._starts[refs[-1]["block"]] + refs[-1]["hi"]
+                    if all(b <= i or a >= j for i, j in intervals):
+                        folded.append(row)
+                folded = sorted(folded, key=contribution, reverse=True)[:1]
+        lines = []
+        for row in visible:
+            fragments = [row] + ([row["following"]] if "following" in row else [])
+            line = _GAP.join("".join(self.resolve(p)["quote"] for p in bit["parts"]) for bit in fragments)
+            _require(len(line) <= MAX_WINDOW)
+            lines.append(line)
+        notice = "" if visible else "〔提示〕没有提取到完整语句，无法据此判断，请核对原片。"
+        return dict(state="evidence" if visible else "insufficient", visible=visible,
+                    folded=folded, lines=lines, notice=notice)
 
     def focus(self, question, limit=2):
         """Find context for a later question. A match is not an answer."""
@@ -789,10 +1267,8 @@ def _review(data):
     scope_key = hashlib.sha256(_json(["review-v1", scope, title, url]).encode()).hexdigest()
     src = Transcript(data.get("speech"), scope=scope_key, ms=data.get("ms"))
     if data["action"] == "preview":
-        result = src.select(3)
-        shown = result["items"]
-        card = dict(state=result["state"], visible=shown[:2], folded=shown[2:],
-                    hits=src.find(data["query"]) if "query" in data else [])
+        card = src.overview()
+        card["hits"] = src.find(data["query"]) if "query" in data else []
         if "question" in data:
             card["related"] = src.focus(data["question"])
         return card

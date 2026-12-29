@@ -68,9 +68,9 @@ def prepare(data):
         for row, src in groups[group]:
             number = len(order)
             item = f"Q{number+1:02d}"
-            new = ["".join(src.resolve(p)["quote"] for p in m["parts"])
-                   for m in src.select()["items"]]
-            sides = [row["old"], new]
+            view = src.overview()
+            new = view["lines"] or [view["notice"]]
+            sides = [row["old"][:2], new]
             position = rng.randrange(2)
             if position == 0:
                 sides.reverse()
