@@ -1,0 +1,73 @@
+name: Mac notebook
+on:
+  pull_request:
+    paths:
+      - 'apple/Mac/**'
+      - 'apple/Shared/**'
+      - 'apple/Jianxiang.xcodeproj/**'
+      - 'apple/MacPairing.entitlements'
+      - 'apple/project.yml'
+      - 'tests/mac31/**'
+      - 'tests/native31/**'
+      - 'tools/transcript/**'
+      - '.github/workflows/mac.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check offline capture, timeline, appearance and source readers
+        run: |
+          git rev-parse HEAD HEAD^{tree}
+          bash tests/native31/run.sh
+          (cd tools/transcript && python3 -IBS test_evidence.py)
+      - name: Build one universal Mac app
+        run: |
+          xcodebuild -project apple/Jianxiang.xcodeproj -scheme JianxiangMac \
+            -configuration Release -destination 'generic/platform=macOS' \
+            -derivedDataPath "$RUNNER_TEMP/Derived" -jobs 2 ONLY_ACTIVE_ARCH=NO \
+            'ARCHS=arm64 x86_64' CODE_SIGNING_ALLOWED=NO build
+      - name: Verify the app and the extracted download
+        env:
+          COPYFILE_DISABLE: '1'
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          app=Jianxiang.app
+          ditto --norsrc --noextattr Derived/Build/Products/Release/JianxiangMac.app "$app"
+          version=$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ -s "$app/Contents/Resources/AppIcon.icns" && -s "$app/Contents/Resources/Assets.car" ]]
+          exe="$app/Contents/MacOS/JianxiangMac"
+          lipo "$exe" -verify_arch arm64 x86_64
+          xcrun strip -S -x "$exe"
+          codesign --force --sign - --timestamp=none "$app"
+          codesign --verify --deep --strict --all-architectures "$app"
+          zip="Jianxiang-$version-macOS.zip"
+          mkdir release
+          ditto -c -k --norsrc --noextattr --keepParent "$app" "release/$zip"
+          ditto -x -k "release/$zip" extracted
+          codesign --verify --deep --strict --all-architectures "extracted/$app"
+          cmp "$exe" "extracted/$exe"
+          cd release
+          shasum -a 256 "$zip" > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jianxiang-mac
+          path: ${{ runner.temp }}/release/
+          if-no-files-found: error
+          retention-days: 10

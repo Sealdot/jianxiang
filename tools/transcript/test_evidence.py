@@ -1,0 +1,225 @@
+"""Self-contained regression tests. All transcripts are fictional."""
+import json
+from pathlib import Path
+import random
+import subprocess
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from evidence import MAX_CHARS, MAX_WINDOW, Transcript, request
+
+
+def speech(*lines):
+    return [dict(start=5*i, words=w) for i, w in enumerate(lines)]
+
+
+def join_parts(parts):
+    return "".join(p["quote"] for p in parts)
+
+
+def flattened(result):
+    return [join_parts(item["parts"]) for item in result["items"]]
+
+
+class Selection(unittest.TestCase):
+    def test_budget_after_intro_and_detour(self):
+        src = Transcript(speech("工作室每天整理成百上千张图片，摄影师有时也来帮忙。",
+                                "本周给分类器设置了三批不同的海报。",
+                                "如果磁盘可用容量低于 7 GB，就暂停写入，等待清理缓存。"))
+        result = src.select()
+        self.assertEqual(result["state"], "evidence")
+        self.assertTrue(any("低于 7 GB" in q and "暂停写入" in q for q in flattened(result)))
+
+    def test_two_steps_in_same_long_unpunctuated_block(self):
+        a = "第一步把织物压平并画好样式"
+        b = "第二步把彩色丝线沿标记穿过织物"
+        text = "今天聊装帧" + a + "沿着原来的位置反复对齐边角" * 16 + b
+        src = Transcript(speech(text))
+        parts = [item["parts"][0] for item in src.select()["items"]]
+        targets = [next(p for p in parts if x in p["quote"]) for x in (a, b)]
+        self.assertEqual([p["start"] for p in targets], [0, 0])
+        self.assertNotEqual(targets[0]["id"], targets[1]["id"])
+        self.assertEqual(targets[1]["lo"], text.index(b))
+        self.assertIn(b, src.resolve(targets[1])["words"])
+
+    def test_step_homophone_keeps_original_and_requires_context(self):
+        lines = speech("第一步把绳子的两头系好。", "第二部把绳子绕木桩一圈固定。")
+        src = Transcript(lines)
+        hits = [i for i in src.select()["items"] if "verify_step" in i["review"]]
+        self.assertEqual(len(hits), 1)
+        self.assertIn("第二部", join_parts(hits[0]["parts"]))
+        self.assertNotIn("第二步", join_parts(hits[0]["parts"]))
+        self.assertEqual(Transcript(speech("这是这个动画系列的第二部短片。")).select()["items"], [])
+
+    def test_numbers_preserve_units_comparison_and_workload(self):
+        line = "同一批压缩 48 张图，甲工具用了 9.25 秒，乙工具花了 11.4 秒。"
+        result = Transcript(speech(line)).select()
+        self.assertIn(line, flattened(result))
+        self.assertIn("verify_names_and_units", result["items"][0]["review"])
+
+    def test_split_quantity_and_consequence_across_blocks(self):
+        src = Transcript(speech("当水箱刻度达到 24", "升时，就立即关闭阀门。"))
+        item = src.select()["items"][0]
+        self.assertEqual([x["block"] for x in item["parts"]], [0, 1])
+        self.assertIn("24升", join_parts(item["parts"]))
+        self.assertIn("关闭阀门", join_parts(item["parts"]))
+
+    def test_short_complete_steps_and_hollow_phrases(self):
+        src = Transcript(speech("第一步画出纸样。第二步沿线剪下两个圆片。"))
+        self.assertEqual(flattened(src.select()), ["第一步画出纸样。", "第二步沿线剪下两个圆片。"])
+        self.assertFalse(Transcript(speech("第一步就是这样。第二步。")).select()["items"])
+
+    def test_step_heading_at_end_of_block(self):
+        lines = speech("第一步先用纸板画出轮廓。第二步", "沿标线裁开两片花瓣。")
+        result = Transcript(lines).select()
+        self.assertIn("第二步沿标线裁开两片花瓣。", flattened(result))
+        self.assertEqual(len(result["items"]), 2)
+
+    def test_dangling_predicate_keeps_the_action(self):
+        lines = speech("当库存低于三箱，就自动", "联系仓库补货。")
+        result = Transcript(lines).select()
+        self.assertEqual(flattened(result), ["当库存低于三箱，就自动联系仓库补货。"])
+        self.assertFalse(Transcript(lines[:1]).select()["items"])
+        lines[1]["start"] = 200
+        self.assertFalse(Transcript(lines).select()["items"])
+
+    def test_prefer_comparison_with_a_basis_to_isolated_figures(self):
+        lines = speech("前两个版本测试了两种背景，支持率有 40% 和 50%。",
+                       "在同一块样板上测试两种涂层，厚度分别为 0.72 毫米和 0.93 毫米。")
+        result = Transcript(lines).select(1)
+        self.assertIn("同一块样板", flattened(result)[0])
+
+    def test_same_block_homophone_does_not_hide_a_second_action(self):
+        lines = speech("第一步准备装饰用的软垫，第二部确认扣件朝外再缝合。")
+        result = Transcript(lines).select()
+        self.assertEqual(len(result["items"]), 2)
+        self.assertIn("verify_step",result["items"][1]["review"])
+
+    def test_ranges_do_not_cross_silence(self):
+        src = Transcript([dict(start=0, words="如果刻度达到 24"), dict(start=60, words="升时，就关机。")])
+        self.assertFalse(src.find("24升"))
+        self.assertFalse(src.select()["items"])
+
+    def test_distinction_without_measurements(self):
+        src = Transcript(speech("调色的关键是区分亮度和饱和度，画面明亮不代表颜色鲜艳。"))
+        self.assertIn("distinction", src.select()["items"][0]["signals"])
+
+    def test_abstain_and_ignore_untrusted_metadata(self):
+        for line in ("", "呃，好像是这样，然后这个那个。", "那个礼物后来交给他了但是有些",
+                     "第一步，嗯，就是这个。", "如果对方还没有提交文件就", "欢迎关注我，第二步购买我们的课程。",
+                     "只要付款就可以领取赠品，私信下单。", "大家好，接下来是第二步。"):
+            r = request(dict(speech=speech(line) if line else [], title="如果温度高于20度就关掉冷气",
+                             picks=[{"quote": "invented"}]))
+            self.assertEqual(r, {"state": "insufficient", "items": []})
+
+    def test_call_to_action_does_not_swallow_factual_sentence(self):
+        src = Transcript(speech("先点赞再播放，记得关注我。第一步用画笔刷一层透明底漆。"))
+        self.assertEqual(flattened(src.select()), ["第一步用画笔刷一层透明底漆。"])
+
+    def test_limit_and_determinism(self):
+        src = Transcript(speech("第一步折好一条横线。第二步轻轻按压纸角。第三步翻转整个纸张。"))
+        self.assertEqual(src.select(), src.select())
+        self.assertEqual(len(src.select(1)["items"]), 1)
+        self.assertEqual(len(src.select(3)["items"]), 3)
+        for n in (0, True, 21, None):
+            with self.assertRaises(ValueError):
+                src.select(n)
+
+
+class Retrieval(unittest.TestCase):
+    def test_full_text_even_without_recommendation(self):
+        src = Transcript(speech("玻璃窗里飞过了一片枫叶。"))
+        self.assertEqual(src.select()["state"], "insufficient")
+        self.assertEqual(join_parts(src.find("枫叶")[0]["matches"][0]), "枫叶")
+
+    def test_find_cross_block_and_keep_part_identity(self):
+        src = Transcript(speech("晾晒室内的相对湿度超过 ６８", "％，就暂停下一轮喷雾。"))
+        result = src.find(["暂停", "68%"])
+        self.assertEqual(len(result), 1)
+        self.assertEqual([join_parts(x) for x in result[0]["matches"]], ["暂停", "６８％"])
+        self.assertEqual([p["start"] for p in result[0]["matches"][1]], [0, 5])
+        self.assertFalse(src.find(["暂停", "67%"]))
+
+    def test_no_substring_numeric_or_regex_query(self):
+        src = Transcript(speech("布料长 217厘米，宽 8.17厘米。按步骤记录。"))
+        for query in ("17厘米", "8", "布料.*", "[步骤]", "7厘"):
+            self.assertEqual(src.find(query), [])
+        self.assertEqual(len(src.find("8.17 厘米")), 1)
+
+    def test_repeated_phrases_have_distinct_spans(self):
+        src = Transcript(speech("🔖第一张图记录晴天，第二张图也有晴天。"))
+        result = src.find("晴天")
+        self.assertEqual(len(result), 2)
+        a, b = [x["matches"][0][0] for x in result]
+        self.assertNotEqual(a["id"], b["id"])
+        self.assertEqual(a["utf16"], [a["lo"]+1, 2])
+        self.assertEqual(src.find("晴天", limit=1), result[:1])
+
+    def test_literal_fold_original_and_utf16(self):
+        line = "📐请核对标记  Ｌｅｎｓ １２ｍｍ  🔬。"
+        src = Transcript(speech(line))
+        part = src.find("lens12mm")[0]["matches"][0][0]
+        self.assertEqual(part["quote"], "Ｌｅｎｓ １２ｍｍ")
+        begin, size = part["utf16"]
+        self.assertEqual(line.encode("utf-16-le")[2*begin:2*(begin+size)].decode("utf-16-le"),part["quote"])
+        self.assertEqual(src.resolve(part)["words"], line)
+
+    def test_altered_or_cross_version_reference_rejected(self):
+        lines = speech("起初的颜色很淡，第二步添加一层灰色的纱。", "结尾变成灰蓝。")
+        src = Transcript(lines, scope="example-a")
+        ref = src.select()["items"][0]["parts"][0]
+        self.assertEqual(request(dict(speech=lines, scope="example-a", part=ref, action="resolve"))["words"],lines[0]["words"])
+        for changes in [dict(start=-1),dict(start=False),dict(id=""),dict(lo=-1),dict(hi=0),
+                        dict(block=-1),dict(quote="另一段话"),dict(utf16=[0,0])]:
+            with self.assertRaises(ValueError):
+                src.resolve(dict(ref, **changes))
+        with self.assertRaises(ValueError):
+            Transcript(lines, scope="example-b").resolve(ref)
+        lines[1]["words"] += "纸张晾干。"
+        with self.assertRaises(ValueError):
+            Transcript(lines, scope="example-a").resolve(ref)
+        self.assertEqual(src.resolve(ref)["quote"], ref["quote"])
+
+    def test_invalid_payload(self):
+        for speech_data in [None, {}, ["invalid"], [dict(start=True, words="a")], [dict(start=-1, words="a")],
+                            [dict(start=1, words=" ")], [dict(start=1, words="a"),dict(start=0,words="b")],
+                            speech("x"*(MAX_CHARS+1))]:
+            with self.assertRaises(ValueError):
+                Transcript(speech_data)
+        with self.assertRaises(ValueError):
+            Transcript(speech("a","b"), ms=5000)
+        for term in ["",[],[0],"   ",["one"]*7]:
+            with self.assertRaises(ValueError):
+                Transcript([]).find(term)
+
+    def test_arbitrary_cuts_round_trip(self):
+        rand = random.Random(13)
+        line = "🧩拼图先核对颜色再区分四角。" + "记录拼图的编号和相邻关系。" * 12 + "如果进度超过 76%，就单独寻找边框。"
+        for _ in range(55):
+            cuts = [0] + sorted(rand.sample(range(1,len(line)), 10)) + [len(line)]
+            lines = speech(*(line[a:b] for a,b in zip(cuts,cuts[1:])))
+            src = Transcript(lines)
+            for item in src.select()["items"] + src.find("超过76%"):
+                self.assertLessEqual(len(join_parts(item["parts"])), MAX_WINDOW)
+                for p in item["parts"]:
+                    words = src.resolve(p)["words"]
+                    self.assertEqual(p["quote"], words[p["lo"]:p["hi"]])
+            self.assertEqual(len(src.find("超过76%")),1)
+
+
+class OfflineIO(unittest.TestCase):
+    def test_stdio_and_error_redaction(self):
+        cmd = [sys.executable, "-IBS", str(Path(__file__).with_name("evidence.py"))]
+        payload = dict(speech=speech("重复录制了 26 遍，最终找到了合适的角度。"))
+        proc = subprocess.run(cmd,input=json.dumps(payload).encode(), capture_output=True,check=True)
+        self.assertEqual(json.loads(proc.stdout), request(payload))
+        self.assertFalse(proc.stderr)
+        bad = subprocess.run(cmd,input=b'{"speech":"synthetic-test-only"}',capture_output=True)
+        self.assertEqual(bad.returncode,2)
+        self.assertFalse(bad.stdout)
+        self.assertNotIn(b"synthetic-test-only", bad.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
