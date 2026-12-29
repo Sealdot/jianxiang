@@ -28,6 +28,7 @@ speech = [
 ]
 index = Transcript(speech, scope="fiction-8", ms=18000)
 selection = index.select(limit=2)
+related = index.focus("标签太宽时怎么更换托架？")
 hits = index.find(["宽度", "36毫米"])
 part = hits[0]["matches"][1][0]
 source = index.resolve(part)
@@ -44,10 +45,15 @@ Each request includes the same source snapshot. Supply an opaque, record-specifi
 | Action | Arguments | Result |
 |---|---|---|
 | `select` (default) | Optional `limit`, default 3 | `state` of `evidence` or `insufficient` and a ranked `items` list. Each item has `signals`, `review` and ordered `parts`. |
+| `focus` | A `question` of 1–512 characters and optional `limit`, default 2 | `related` passages containing words from the question. No matching text returns an empty list. |
 | `find` | `query` as a string or 1–6 strings, optional `limit`, default 5 | `hits` with nearby context in `parts` and exact highlights in `matches`. Each match is an array of parts in source order. |
 | `resolve` | An unmodified `part` from either operation | The validated part and its complete original block in `words`. A stale, malformed or mismatched reference raises `ValueError` in Python. |
 
-Use limits from 1 through 20. Search includes material that selection ignores. It folds case and character width and skips whitespace. Multiple terms must appear within a 152-code-point span in any order. Duplicate normalized terms count once. Punctuation matters. A query like `8秒` will not match the tail of `18秒` or `3.8秒`. This is literal search with simple decimal guards. It performs no semantic expansion, unit conversion or number parsing across arbitrary formats.
+Use limits from 1 through 20. For an exact match, use `find`. It includes material that selection ignores. It folds case and character width and skips whitespace. Multiple terms must appear within a 152-code-point span in any order. Duplicate normalized terms count once. Punctuation matters. A query like `8秒` will not match the tail of `18秒` or `3.8秒`. This is literal search with simple decimal guards. It performs no semantic expansion, unit conversion or number parsing across arbitrary formats.
+
+### When the first two passages miss a detail
+
+`focus` looks for pairs of adjacent Chinese characters or whole Latin words, discounts common filler and favors coverage of different words from the question. This is an optional way to locate context. A match can be incomplete, ambiguous or irrelevant. Use `find` for numbers, identifiers, a single character or exact phrases. Neither operation accepts a reference answer. Pass `question` to `preview` to add a separate `related` list without changing `visible`, `folded` or the result of `select`.
 
 ## Source fidelity
 
@@ -58,7 +64,9 @@ The `id` binds the part to the scope, duration, transcript and offsets. Verify a
 ## Selection rules and limits
 
 - Cues include conditional actions, ordered steps, contrasts, sequences and measurements. The ranker favors explicit thresholds, parallel actions and repeated units with a comparison basis. It suppresses overlapping excerpts and common calls to action.
-- The ranker also looks for reasons, examples and adjacent instructions. It checks nearby block boundaries for qualifiers such as a negation or an upper limit and tries to keep decimals intact. It does not receive the review question. Two visible passages can miss a condition or outcome elsewhere in the transcript.
+- Selection runs on the source alone. It favors a procedure with prerequisites, a comparison on the same basis, an example with its outcome, or an opinion with its reason. Time cuts can split a sentence. The selector looks for neighboring clauses and tries to keep negation, limits, decimals and units together.
+- A short continuous explanation can fit in one or two passages. Longer sources are ranked using relationships, repeated terms and boundaries. The first pair of context passages is shown in reading order and a third passage can remain folded. The selector can still miss the part the reader has in mind.
+- Treat a passage marked `check_context` as context only. For `check_visual`, verify the image or screen before interpreting a pointer. A source can require other checks even when no flag is present.
 - A possible homophone of the second step can surface with `verify_step` after a clear first step. The original spelling stays unchanged. Quantitative passages carry `verify_names_and_units` so the reader can check names, units and scope.
 - A passage is capped at 152 code points. Adjacent blocks can form a passage when their starts are at most 45 seconds apart. Long gaps form separate search regions. These are heuristic bounds.
 - No eligible evidence returns `insufficient`. Useful statements without recognized cues can still be searched. Recognition errors, ambiguous comparisons, missing visuals and unrelated adjacent sentences can mislead the ranking. Always review the source before drawing conclusions.

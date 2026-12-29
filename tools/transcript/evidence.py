@@ -45,6 +45,64 @@ _MEASURE_REVIEW = "verify_names_and_units"
 _BASIS = re.compile(r"同一|相同|各自|分别|每[天周月年次个]|[一二两三\d]个?[月周天年]|用时|用了|耗时|花了|花费|平均|总计|合计|实测|预算|单价|成本|费用")
 
 
+# Speech-to-text block boundaries describe time. An explanation, a result
+# or the second side of a comparison can arrive in a different block.
+_LINKS = {
+    "setup": r"第一步|第一件事|最开始|首先|准备好|第一点|前提|先得|需要先|先要|先把|先将|第一件事情|先来|一上来|第一种",
+    "action": r"打开|点击|选择|输入|复制|粘贴|安装|拖入|导入|上传|下载|勾选|设置|保存|按住|调整|找到|添加|切换|生成",
+    "next": r"然后|接下来|再把|再将|接着|第二步|第三步|下一步|最后一步|第二种",
+    "compare": r"相比|比起|比较起来|对比|同样|相同|原来是|以前是|现在是|不同|差别|差距|区别|前者|后者|一方面|另一方面|要比|更适合|一个是|另一个|另外一个|分别|两种|两款|反过来|比之前|比原来|各自|而另|比以前|比上|第二个|另一个是",
+    "example": r"举个|比如|举例|举一个|就拿|当时|前几天|之前|上次|后来我|之前我|我之前|我最近|我上次|我自己|我曾经|我发现|我用|我做|我试过|我买|我花|我当|我有个|以前我|我平时|前段时间|这两天|前两天|有一次|那时候|我试|我以前|上个月|第一次|一开始",
+    "result": r"最后|结果|后来|之后|解决了|我发现|没想到|最终|变成|这样就|到现在|现在已经|事实证明|完成后|从而|这就|省了|实现了|提高了|减少了|后面|发现|开始用|好处是|所以就|就这样|实际|过后|到最后|会得到|就能|就可以",
+    "view": r"我认为|我觉得|我相信|我建议|我更|我推荐|我个人|我想|其实是|我坚持|我觉得应该|我不建议|我的建议|我的观点|我的看法|我想说|我会选择|我希望|我的想法|我的经验|我更喜欢|我一直觉得|在我看来|我的理解|核心是|关键是|最重要|建议大家",
+    "why": r"因为|原因|理由|之所以|所以|为什么|在于|意味着|毕竟|取决于|问题是|问题在|本质上|好处|缺点|优点|优势",
+    "limit": r"需要先|记得|一定不能|不要|前提|除非|只有|如果|只要|一定要|不一定|但是|不过|反而|并不|并非|而不是|不代表|不等于|不适合|需要注意|千万|否则|必须|不能",
+}
+_LINKS = {key: re.compile(value) for key, value in _LINKS.items()}
+_TURN = re.compile(r"第一步|第二步|第三步|第一个|第二个|首先|接下来|然后|如果|最后|一开始|当时|后来|结果|举个|比如|所以|但是|而且|因为|为什么|我认为|我觉得|我建议|我发现|现在|那么|也就是说|我们先|咱们先|只要|另外|一个是|另一个|相比|对比|实际上")
+_VISUAL = re.compile(r"如图|这个位置|看[下看]?这里|看[下一]*这个|给你们看|看这个地方|这个按钮|看一下图|大家看|给你看|看一下画面|展示一下|看屏幕|屏幕上|画面中|给大家看|这张图|这个图|看一下效果|这里点击|看一下这个|看一下这里")
+_UNCERTAIN = re.compile(r"好像叫|记不清|我忘了|叫什么|不太确定|不知道叫|没听清|名字忘了|忘记叫什么|这个型号|这款型号|好像是")
+_WEAK_END = re.compile(r"(?:如果|只要|一旦|除非|就|然后|否则|而非|而不是|但是|不等于|所以|因为|例如|自动|立即|它的|这个|那个|分别是|打开|点击|选择|第一步|第二步|最后一步)[。，！？…\s]*$")
+_WORDS = re.compile(r"[a-z]{2,}|[一-龥]+", re.I)
+_FILLER = set("这个 那个 这里 这样 其实 一个 现在 因为 就是 我们 你们 他的 它的 然后 所以 有一 大家 可以 没有 一下 怎么 什么 这种 但是 还是 也是 真的 视频 朋友 时候 一些 知道 这是 他们 如果 里面 那么 自己 进行 非常".split())
+
+
+_PROMPT_WORDS = set("如何 怎样 具体 什么 哪些 这个 哪个 哪种 为什么 作者 口播 如何 怎么 提到 说了 做了 这段 以及 是否 需要 依据 描述 什么的".split())
+
+
+def _terms(text):
+    """Literal fragments only, with repeated background phrases discounted."""
+    for run in _WORDS.findall(text.lower()):
+        if run.isascii():
+            yield run
+        else:
+            for i in range(len(run)-1):
+                term = run[i:i+2]
+                if term not in _FILLER:
+                    yield term
+
+
+def _structure(text):
+    counts = {k: len(rex.findall(text)) for k, rex in _LINKS.items()}
+    kinds = {k for k, count in counts.items() if count}
+    # Score relationships, not just standalone signal frequency.
+    groups = {
+        "procedure": min(counts["action"], 3) * 2 + 5 * ("setup" in kinds) + 3 * ("next" in kinds),
+        "case": 5 * ("example" in kinds) + 4 * ("result" in kinds),
+        "comparison": min(2, counts["compare"]) * 5 + 3 * ("limit" in kinds),
+        "reason": 6 * ("view" in kinds) + 4 * ("why" in kinds),
+    }
+    if "action" in kinds and kinds & {"setup", "next"}:
+        groups["procedure"] += 5
+    if {"example", "result"} <= kinds:
+        groups["case"] += 8
+    if "compare" in kinds and (kinds & {"limit", "result"} or _BASIS.search(text)):
+        groups["comparison"] += 5
+    if "view" in kinds and kinds & {"why", "limit"}:
+        groups["reason"] += 7
+    return groups, kinds
+
+
 def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
@@ -318,8 +376,223 @@ class Transcript:
             pool[left, right].append(cue)
         return pool
 
+    def _context_spans(self):
+        """Candidate intervals split on meaning before timestamps, never across a long pause."""
+        text = self._text
+        seen = set()
+        for lo, hi in self._regions:
+            # Avoid bridging promotional language or dropping a negation.
+            edges = {lo, hi}
+            for regex, at_end in ((_CLAUSE, True), (_TURN, False)):
+                edges.update(m.end() if at_end else m.start() for m in regex.finditer(text, lo, hi))
+            edges_set = edges
+            edges = sorted(edges)
+            anchors = set(edges)
+            anchors.update(self._starts[bisect.bisect_left(self._starts, lo):bisect.bisect_left(self._starts, hi)])
+            # Some ASR sources have no punctuation at all.
+            anchors.update(range(lo, hi, 56))
+            # At most two excerpts fit on the first screen. Preserve a short
+            # source in full if it can be split safely into two such excerpts.
+            if MAX_WINDOW < hi-lo <= 2 * MAX_WINDOW:
+                anchors.add(lo + MAX_WINDOW)
+                anchors.add(hi - MAX_WINDOW)
+            for m in _NOISE.finditer(text, lo, hi):
+                anchors.add(m.start())
+            # Keep dense ASR punctuation from spawning a candidate per character.
+            last_anchor = lo - 6
+            for edge in sorted(anchors):
+                if edge-last_anchor < 5 and edge != hi and edge not in self._hard:
+                    continue
+                last_anchor = edge
+                for left in (edge, max(lo, edge - MAX_WINDOW)):
+                    right = min(hi, left + MAX_WINDOW)
+                    if left not in edges_set and right in edges_set:
+                        i = bisect.bisect_left(edges, left)
+                        if edges[i] <= left+35:
+                            left = edges[i]
+                    elif left in edges_set and right not in edges_set:
+                        i = bisect.bisect_right(edges, right)-1
+                        if edges[i] >= right-35:
+                            right = edges[i]
+                    if right-left < 32 or (left, right) in seen:
+                        continue
+                    seen.add((left, right))
+                    if any(lo < e < hi and self._unsafe_edge(e, lo, hi) for e in (left, right)):
+                        continue
+                    segment = text[left:right]
+                    if _HOLLOW.fullmatch(segment) or _NOISE.search(segment) or _WEAK_END.search(segment):
+                        continue
+                    quality = sum(2 if e in self._hard else int(e in edges_set) for e in (left, right))
+                    yield left, right, quality
+
+    def _unsafe_edge(self, e, lo, hi):
+        text = self._text
+        if text[e-1] in "不没别未非无" or (text[e-1:e+1].isascii() and text[e-1:e+1].isalnum()):
+            return True
+        if text[e-1] in "0123456789.．" and text[e] in "0123456789.．":
+            return True
+        start = max(lo, e-20)
+        snippet = text[start:min(e+20, hi)]
+        cut = e-start
+        if any(m.start() < cut < m.end() for m in _QUANTITY.finditer(snippet)):
+            return True
+        return any(m.start() < cut and (cut <= m.end() or not snippet[m.end():cut].strip())
+                   for m in _QUALIFIER.finditer(snippet))
+
+    def _context_candidates(self, query=None):
+        counts = Counter(_terms(self._text))
+        opening = set(_terms(self._text[:125]))
+        for a, b, edges in self._context_spans():
+            text = self._text[a:b]
+            terms = set(_terms(text))
+            if query is not None and not terms & query:
+                continue
+            groups, kinds = _structure(text)
+            signals = {key for key, value in groups.items() if value >= 8}
+            if _CONDITION.search(text):
+                signals.add("condition")
+            if _CONTRAST.search(text):
+                signals.add("distinction")
+            if _SEQUENCE.search(text):
+                signals.add("sequence")
+            measured = _QUANTITY.findall(text)
+            if measured:
+                signals.add("quantity")
+            if _VISUAL.search(text):
+                signals.add("visual_context")
+            if _UNCERTAIN.search(text):
+                signals.add("uncertain_name")
+            pos = bisect.bisect_left(self._steps, a)
+            if pos < len(self._steps) and self._steps[pos] < b:
+                signals.add("step")
+            if not signals:
+                if query is None and (not kinds or len(text) < 50):
+                    continue
+                signals.add("context")
+            repeated = {k for k in terms if counts[k] >= 2}
+            theme = min(8, len(repeated)/3 + len(repeated & opening)/2)
+            rank = max(groups.values()) + min(6, len(kinds)) + edges + theme
+            rank += 4 * ("condition" in signals) + 2 * ("distinction" in signals)
+            rank += 5 * ("sequence" in signals) + min(4, len(measured)*2)
+            rank += 4 * (len(measured) > 1 and bool(_BASIS.search(text)))
+            # A single "look here" may just be an introduction. Preserve
+            # the verbal context around actual demonstrations.
+            if "visual_context" in signals:
+                # Leave space *after* the visual pointer for what was actually said.
+                pointer = _VISUAL.search(text)
+                rank += 6 if pointer.end() <= len(text)//2 else 0
+            rank += 4 * (len(_VISUAL.findall(text)) > 1)
+            if "step" in signals:
+                rank += 6 + 3 * (len(_STEP.findall(text)) > 1)
+            rank += 2 * (a == 0 or b == len(self._text)) + min(3, len(text)/45)
+            if b >= len(self._text)-110 and kinds & {"result", "why", "view", "limit"}:
+                rank += 3
+            if len(self._text) <= MAX_WINDOW*2:
+                rank += 6 * (a == 0 or b == len(self._text))
+            if query is None:
+                yield (a, b), (rank, signals, repeated)
+            else:
+                # Match only the user's words. Rare matches carry more
+                # weight than repeated background words.
+                hits = terms & query
+                rank += sum(12 + 18 / counts.get(term, 1) for term in sorted(hits))
+                yield (a, b), (rank, signals, hits)
+
+    def _contexts(self, limit, query=None):
+        spans = dict(self._context_candidates(query))
+        result, used = [], set()
+        previous = None
+        while spans and len(result) < max(2, limit):
+            def priority(span):
+                score, signals, terms = spans[span]
+                if previous:
+                    gap = max(previous[0] - span[1], span[0] - previous[1])
+                    shared = signals & result[0]["signals"]
+                    if query is None:
+                        score += min(4, len(terms & used))
+                    else:
+                        score += 18 * len(terms - used)
+                    if gap < 45 and shared & {"step", "sequence", "procedure", "case"}:
+                        score += 5
+                    if gap > MAX_WINDOW and not shared:
+                        score += 2
+                    if shared & {"comparison", "visual_context"}:
+                        score += 3
+                    if shared & {"comparison", "procedure"} and gap < 45:
+                        score += 3
+                return score, -span[0]
+            a, b = max(spans, key=priority)
+            _, signals, terms = spans[a, b]
+            if not result:
+                previous = (a, b)
+            used.update(terms)
+            review = self._warnings(a, b)
+            if signals == {"context"}:
+                review.append("check_context")
+            result.append(dict(start=a, signals=signals, review=review, parts=self._parts(a, b)))
+            chosen_text = self._text[a:b]
+            spans = {s: value for s, value in spans.items()
+                     if (s[1] <= a or s[0] >= b) and self._text[s[0]:s[1]] != chosen_text}
+        # Render two related sections in source order. The third remains folded.
+        if len(result) > 1 and result[1]["start"] < result[0]["start"]:
+            result[0], result[1] = result[1], result[0]
+        for z in result:
+            z.pop("start")
+            z["signals"] = sorted(z["signals"])
+        return result[:limit]
+
+    def _warnings(self, a, b):
+        notes = []
+        if _QUANTITY.search(self._text,a,b) or _UNCERTAIN.search(self._text,a,b):
+            notes.append(_MEASURE_REVIEW)
+        if _VISUAL.search(self._text,a,b):
+            notes.append("check_visual")
+        if any(m.group(2) == "部" and m.start() in self._steps for m in _STEP.finditer(self._text, a, b)):
+            notes.append("verify_step")
+        return notes
+
+    def _compact(self):
+        """Keep the entire explanation when it fits in one or two safe passages."""
+        text = self._text
+        n = len(text)
+        if n > 2 * MAX_WINDOW or len(self._regions) != 1:
+            return []
+        if n < 44 and not (_LINKS["view"].search(text) and _LINKS["why"].search(text)):
+            return []
+        if _NOISE.search(text) or _HOLLOW.fullmatch(text) or _WEAK_END.search(text):
+            return []
+        if self._steps or sum(c.isalpha() for c in text) < 8:
+            return []
+        cuts = [0, n]
+        if n > MAX_WINDOW:
+            turns = {m.start() for m in _TURN.finditer(text)}
+            def quality(i):
+                boundary = 4 if i in self._hard else 3 if i in self._clauses else 2 if i in turns else 0
+                return boundary, -abs(2*i - n)
+            choices = [i for i in range(max(24, n-MAX_WINDOW), min(n-24, MAX_WINDOW)+1)
+                       if not self._unsafe_edge(i, 0, n) and not _WEAK_END.search(text[:i])]
+            if not choices:
+                return []
+            cuts.insert(1, max(choices, key=quality))
+        items = []
+        for a, b in zip(cuts, cuts[1:]):
+            signals = {cue.kind for cue in self._cues if a <= cue.lo and cue.hi <= b}
+            notes = self._warnings(a, b)
+            if not signals or n < 110:
+                notes.append("check_context")
+            items.append(dict(signals=sorted(signals or {"context"}), review=notes, parts=self._parts(a, b)))
+        return items
+
     def select(self, limit=3):
         """Return ranked original evidence only. Absence of a cue is not a factual claim."""
+        _limit(limit)
+        compact = self._compact()
+        if compact:
+            return dict(state="evidence", items=compact[:limit])
+        if len(self._text) >= 110 and (not self._steps or len(self._rows) > 1):
+            contexts = self._contexts(limit)
+            if contexts:
+                return dict(state="evidence", items=contexts)
         pool = self._candidates()
         chosen, seen = [], set()
         for _ in range(_limit(limit)):
@@ -348,11 +621,7 @@ class Transcript:
             a, b = span
             kinds = sorted({c.kind for c in cues})
             seen.update(kinds)
-            review = []
-            if "possible_step" in kinds:
-                review.append("verify_step")
-            if _QUANTITY.search(self._text, a, b):
-                review.append(_MEASURE_REVIEW)
+            review = self._warnings(a, b)
             chosen.append(dict(signals=kinds, review=review, parts=self._parts(a, b)))
             for x, y in list(pool):
                 overlap = min(b, y) - max(a, x)
@@ -360,6 +629,20 @@ class Transcript:
                     del pool[x, y]
         return dict(state="evidence" if chosen else "insufficient", items=chosen)
 
+
+    def focus(self, question, limit=2):
+        """Find context for a later question. A match is not an answer."""
+        _limit(limit)
+        _require(isinstance(question, str) and 1 <= len(question) <= 512 and question.strip())
+        terms = set(_terms(question)) - _PROMPT_WORDS
+        if not terms:
+            return []
+        if len(self._text) <= MAX_WINDOW and len(self._regions) == 1:
+            if terms.isdisjoint(_terms(self._text)) or _NOISE.search(self._text):
+                return []
+            return [dict(signals=["context"], review=self._warnings(0, len(self._text)) + ["check_context"],
+                         parts=self._parts(0, len(self._text)))]
+        return self._contexts(limit, terms)
 
     def find(self, query, limit=5):
         """Compact literal search over *all* speech, independent of recommendation."""
@@ -434,8 +717,11 @@ def _review(data):
     if data["action"] == "preview":
         result = src.select(3)
         shown = result["items"]
-        return dict(state=result["state"], visible=shown[:2], folded=shown[2:],
+        card = dict(state=result["state"], visible=shown[:2], folded=shown[2:],
                     hits=src.find(data["query"]) if "query" in data else [])
+        if "question" in data:
+            card["related"] = src.focus(data["question"])
+        return card
     refs = data.get("parts")
     _require(isinstance(refs, list) and 1 <= len(refs) <= MAX_WINDOW)
     # Resolve against the supplied current source, never quote caller-provided text.
@@ -475,6 +761,8 @@ def request(data):
     action = data.get("action", "select")
     if action == "select":
         return src.select(data.get("limit", 3))
+    if action == "focus":
+        return {"related": src.focus(data.get("question"), data.get("limit", 2))}
     if action == "find":
         return {"hits": src.find(data.get("query"), data.get("limit", 5))}
     if action == "resolve":

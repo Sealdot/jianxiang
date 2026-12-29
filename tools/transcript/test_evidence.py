@@ -172,6 +172,91 @@ class Selection(unittest.TestCase):
                 src.select(n)
 
 
+class Context(unittest.TestCase):
+    def test_complete_reason_across_blocks_and_qualifier(self):
+        lines = ["我建议先保存源文件。", "因为压缩后无法恢复图层。", "除非已经备份，", "否则不要直接替换原稿。"]
+        idx = Transcript(speech(*lines))
+        self.assertEqual(flattened(idx.select()), ["".join(lines)])
+        self.assertEqual(len(idx.select()["items"][0]["parts"]), 4)
+
+    def test_compact_comparison_preserves_both_outcomes(self):
+        a = "用同一盏灯比较，第一组只在室外测量。" + "重复相同动作并登记。" * 8
+        b = "第二组也在室外，但换了底纸。" + "每隔三秒读取一次。" * 8 + "结果只在侧光下明显。"
+        idx = Transcript(speech(a,b))
+        selected = flattened(idx.select(2))
+        self.assertEqual("".join(selected), a+b)
+        self.assertTrue(all(len(s) <= MAX_WINDOW for s in selected))
+        self.assertEqual(selected[:1],flattened(idx.select(1)))
+
+    def test_no_partial_threshold(self):
+        for value in ("不超过 18.75 分钟", "不要打开所有开关", "最高 0.375 毫米"):
+            for shift in range(10):
+                a = "保持表面平整。" * 19 + "纸" * shift
+                text = a + value + "，待表面稳定后记录变化。" + "再检查其余部分。" * 8
+                selected = flattened(Transcript(speech(text)).select(2))
+                self.assertIn(value, "".join(selected))
+                self.assertTrue(any(value in s for s in selected))
+
+    def test_length_and_silence_do_not_join_unrelated_facts(self):
+        one = "第一批用时 12.45 秒，采用冷启动。" * 6
+        two = "我建议先清空缓存，因为同一张照片会被重复处理。" * 6
+        idx = Transcript([dict(start=0,words=one),dict(start=112,words=two)])
+        for item in idx.select()["items"] + idx.focus("为什么先清空缓存？"):
+            self.assertEqual(len({p['block'] for p in item['parts']}), 1)
+        self.assertTrue(idx.select()["items"])
+
+    def test_context_surfaces_caveats(self):
+        result = Transcript(speech("大家看这个位置，好像叫涂层片，具体型号我记不清了。" +
+                                   "我只展示颜色变化，室外效果还没测过，无法判断是否耐用。")).select()
+        item = result["items"][0]
+        self.assertTrue({"check_visual", "verify_names_and_units", "check_context"} <= set(item["review"]))
+
+    def test_signal_precedes_contiguous_actions(self):
+        text = "随手记下散步时看到的纸片。" * 18
+        focus = "第一步先打开设置并找到纸张。第二步选择厚纸，点击确认。最后可以看到托盘已就绪。"
+        idx = Transcript(speech(text, focus, "小路旁的植物又开花了。" * 23))
+        self.assertIn(focus, "".join(flattened(idx.select(2))))
+        seen = set()
+        for item in idx.select()["items"]:
+            for p in item['parts']:
+                offsets = {(p['block'],i) for i in range(p['lo'],p['hi'])}
+                self.assertFalse(seen & offsets)
+                seen |= offsets
+
+    def test_question_does_not_affect_automatic_picks(self):
+        base = dict(speech=speech("我认为先拍室外的照片，因为光线比较稳定。" * 13,
+                                 "观察到的反光只在样板右边。先换底纸，再看划痕。",
+                                 "观察窗外的颜色。" * 29), scope="lab",
+                    source={"title":"装帧","url":"https://example.org/lab"})
+        auto = request(dict(base,action="preview"))
+        q = "反光在样板的哪个位置？"
+        focused = request(dict(base,action="preview",question=q))
+        hits = focused.pop("related")
+        self.assertEqual(auto,focused)
+        self.assertEqual(request(dict(base,action="select")),
+                         request(dict(base,action="select",question=q,required="纸片")))
+        self.assertTrue(any("反光" in join_parts(h["parts"]) for h in hits))
+        for hit in hits:
+            citation = request(dict(base,action="quote",parts=hit["parts"]))
+            self.assertIn("https://example.org/lab",citation["markdown"])
+            with self.assertRaises(ValueError):
+                request(dict(base,scope="other",action="quote",parts=hit["parts"]))
+
+    def test_focus_no_guesses(self):
+        sp = speech("我把样板收好了，压痕只出现在背面。")
+        self.assertFalse(request(dict(speech=sp,action="focus",question="二维码在哪里？"))["related"])
+        self.assertEqual(join_parts(Transcript(sp).focus("压痕")[0]["parts"]),sp[0]["words"])
+        for bad in (" ",1,True,[],None,"灰"*513):
+            with self.assertRaises(ValueError):
+                Transcript(sp).focus(bad)
+
+    def test_only_source_content_no_advertisements(self):
+        ad = "点击头像领取资料。" * 30
+        idx = Transcript(speech(ad))
+        self.assertFalse(idx.select()["items"])
+        self.assertFalse(idx.focus("资料"))
+
+
 class Retrieval(unittest.TestCase):
     def test_full_text_even_without_recommendation(self):
         src = Transcript(speech("玻璃窗里飞过了一片枫叶。"))
