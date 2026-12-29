@@ -24,6 +24,50 @@ def flattened(result):
 
 
 class Selection(unittest.TestCase):
+    def test_negation_survives_at_a_timestamp_cut(self):
+        for qualifier in ("不要", "不能", "并非", "禁止", "不建议", "不要 "):
+            src = Transcript(speech("说明书要求" + qualifier, "把压力增加到 75 度后再启动设备。"))
+            pick = src.select(1)["items"][0]
+            self.assertTrue(join_parts(pick["parts"]).startswith(qualifier))
+            self.assertEqual(pick["parts"][0]["block"], 0)
+
+    def test_long_window_keeps_original_negation(self):
+        # The old 46-character lead started right after the two-character modifier.
+        prefix = "不能" + "沿着边缘反复加热" * 5 + "打开所有开关"
+        body = "如果温度超过 12 度就立即停止。"
+        words = "介绍普通装置" * 15 + prefix + body.rstrip("。") + "补充条件" * 42
+        result = Transcript(speech(words)).select(1)
+        self.assertIn(prefix, flattened(result)[0])
+        self.assertLessEqual(len(flattened(result)[0]), MAX_WINDOW)
+
+    def test_decimal_and_limit_across_blocks(self):
+        for left, right, target in [
+            ("平均温差是 12.", "65 度时需要再次确认温度。", "12.65 度"),
+            ("作业时间最多", "30 分钟，超时请停止运行。", "最多30 分钟"),
+            ("等待时间不超过", "12 分钟后重新核对。", "不超过12 分钟"),
+        ]:
+            sentences = flattened(Transcript(speech(left,right)).select())
+            for text in sentences:
+                self.assertIn(target, text)
+            self.assertTrue(sentences)
+
+    def test_qualifier_cannot_cross_silence(self):
+        src = Transcript([dict(start=0,words="上一段说不要"),dict(start=200,words="压力超过 20 度就关闭气阀。")])
+        items = src.select()["items"]
+        self.assertTrue(items)
+        self.assertTrue(all(p["block"]==1 for i in items for p in i["parts"]))
+
+    def test_sequential_steps_outrank_incidental_counts(self):
+        result = Transcript(speech("一共用了 12 张纸和 24 张标签。","第一步放下托盘。",
+                                   "第二步将纸张对齐并盖紧。")).select(2)
+        self.assertEqual(flattened(result), ["第一步放下托盘。","第二步将纸张对齐并盖紧。"])
+
+    def test_non_numeric_reasons_and_cases_are_source_bound(self):
+        for text in ("我建议使用厚纸，因为薄纸的边缘容易开裂。", "有一次相纸受潮，后来发现封套边缘没有压紧。"):
+            src = Transcript(speech(text))
+            item = src.select(1)["items"][0]
+            self.assertEqual(src.resolve(item["parts"][0])["quote"], text)
+
     def test_budget_after_intro_and_detour(self):
         src = Transcript(speech("工作室每天整理成百上千张图片，摄影师有时也来帮忙。",
                                 "本周给分类器设置了三批不同的海报。",

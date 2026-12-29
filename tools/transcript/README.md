@@ -58,6 +58,7 @@ The `id` binds the part to the scope, duration, transcript and offsets. Verify a
 ## Selection rules and limits
 
 - Cues include conditional actions, ordered steps, contrasts, sequences and measurements. The ranker favors explicit thresholds, parallel actions and repeated units with a comparison basis. It suppresses overlapping excerpts and common calls to action.
+- The ranker also looks for reasons, examples and adjacent instructions. It checks nearby block boundaries for qualifiers such as a negation or an upper limit and tries to keep decimals intact. It does not receive the review question. Two visible passages can miss a condition or outcome elsewhere in the transcript.
 - A possible homophone of the second step can surface with `verify_step` after a clear first step. The original spelling stays unchanged. Quantitative passages carry `verify_names_and_units` so the reader can check names, units and scope.
 - A passage is capped at 152 code points. Adjacent blocks can form a passage when their starts are at most 45 seconds apart. Long gaps form separate search regions. These are heuristic bounds.
 - No eligible evidence returns `insufficient`. Useful statements without recognized cues can still be searched. Recognition errors, ambiguous comparisons, missing visuals and unrelated adjacent sentences can mislead the ranking. Always review the source before drawing conclusions.

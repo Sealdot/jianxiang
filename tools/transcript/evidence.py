@@ -27,6 +27,18 @@ _CONDITION = re.compile(
     r"[^。！？；\n]{0,40}?(?:就|则|才|需要|自动|立即|必须|不要|不能|应当|应先|可以|停止|切换|暂停|关闭|改用|改成)")
 _CONTRAST = re.compile(r"不等于|不代表|不意味着|而非|而不是|未必|关键区别|区别在于|不同之处|取决于|前提是|原因在于")
 _SEQUENCE = re.compile(r"(?:首先|先)(?!生)[^。！？；\n]{2,45}?(?:然后|再|接着|最后)")
+# A timestamp boundary may occur in "do not", a decimal or a duration.
+# Reserve room for the full qualifier even when the ASR split inside it.
+_QUALIFIER = re.compile(
+    r"并不是|从来不|不建议|不能够|绝不要|千万别|不需要|不可以|不得不|不应该|不一定|不超过|不低于|"
+    r"最多|至少|多于|少于|大约|大概|不到|接近|最高|最低|上限|下限|可能|严禁|禁止|避免|"
+    r"不能|不应|不可|不要|不会|并不|无需|不再|没法|不是|没有|从不|绝不|无法|切勿|不用|未必|不能说|"
+    r"并非|而非|不是说|从未|没有必要|别|不|非|未|没|无")
+_RELATION = re.compile(r"相比之下|对比之下|相比|比起|区别在于|差距在于|分别是|更适合|前者|后者|而另一")
+_OUTCOME = re.compile(r"举个例子|举个简单|我当时|有一次|后来发现|最后发现|结果发现|最终发现|实际效果")
+_REASON = re.compile(r"我的观点|我认为|我觉得|我的建议|根本原因|原因是|原因在于|之所以|关键是|所以我|我建议")
+_ORDER = re.compile(r"首先|然后(?:把|将|再|我们|点击|打开|选择)|接下来(?:把|将|再|我们|点击|打开|选择)")
+_CLAUSE = re.compile(r"[。，、！？；：;,:!?\n]|(?<!\d)\.(?!\d)")
 _NOISE = re.compile(r"点赞|点个赞|求关注|关注我|关注一下|私信|小黄车|购物车|点击头像|加微|粉丝群|扫码|橱窗|限时抢|点链接|评论区扣|购买我们的|加群领取|点击下方")
 _HOLLOW = re.compile(r"^(?:大家好|好啦|接下来|呃|啊|嗯|这个|那个|就是|这样|那样|我们|你们|今天|说一下|介绍|请看|看这里|是|第[一二三四五六七八九十\d]+步|[，。、：,:！!？?；;\s])+$")
 _MEASURE_REVIEW = "verify_names_and_units"
@@ -91,9 +103,12 @@ class Transcript:
         self._regions = tuple(zip(cuts, cuts[1:] + [size])) if rows else ()
         self._revision = hashlib.sha256(_json(["speech-v1", scope, ms, rows]).encode()).digest()
         self._stops = sorted({0, size, *positions, *(m.end() for m in _BREAK.finditer(self._text))})
+        self._clauses = [m.end() for m in _CLAUSE.finditer(self._text)]
         self._cues = tuple(self._signals())
         self._steps = sorted(c.lo for c in self._cues if c.kind in ("step", "possible_step"))
         self._joins = set(positions) - set(cuts)
+        self._hard = set(cuts) | {size} | {m.end() for m in _BREAK.finditer(self._text)}
+        self._cuts = cuts[1:]
 
     def _part(self, block, lo, hi):
         _require(type(block) is int and 0 <= block < len(self._rows))
@@ -132,7 +147,11 @@ class Transcript:
             for pattern, kind, weight in (
                 (_CONDITION, "condition", 8),
                 (_CONTRAST, "distinction", 10),
-                (_SEQUENCE, "sequence", 8),
+                (_SEQUENCE, "sequence", 10),
+                (_RELATION, "comparison", 9),
+                (_OUTCOME, "case", 9),
+                (_REASON, "reason", 8),
+                (_ORDER, "procedure", 8),
             ):
                 for m in pattern.finditer(self._text, a, b):
                     # A stated threshold and a parallel two-action procedure
@@ -208,6 +227,47 @@ class Transcript:
             b -= 1
         return a, b
 
+    def _protect(self, a, b, cue):
+        """Keep the surrounding clause, including negation across timestamp cuts."""
+        text = self._text
+        # Prefer a real clause edge over an arbitrary offset in a long block.
+        if not (cue.kind in ("step", "possible_step") and a == cue.lo):
+            k = bisect.bisect_left(self._clauses, a)
+            if k < len(self._clauses) and a <= self._clauses[k] <= cue.lo - 12:
+                if a > 0 and a not in self._joins and a not in self._hard:
+                    a = self._clauses[k]
+        start = max(0, a-18, self._cuts[bisect.bisect_right(self._cuts, a)-1] if self._cuts and self._cuts[0] <= a else 0)
+        # A match may begin before a cut and end after it. Move to the start
+        # of the modifier, or reject it if silence separates it from the cue.
+        prior = text[start:min(len(text), a+6)]
+        for match in _QUALIFIER.finditer(prior):
+            if match.start() < a-start and (a-start <= match.end() or (not prior[match.end():a-start].strip() and a-start-match.end() <= 3)):
+                a = min(a, start + match.start())
+                break
+        while a > 0 and a < len(text) and a not in self._hard and text[a-1] in "0123456789.．" and text[a] in "0123456789.．":
+            a -= 1
+        # Extend across an unfinished clause only if there is room. Do not
+        # pull unrelated sentences across a pause or the next numbered step.
+        if b in self._joins and b not in self._hard and cue.kind not in ("step","possible_step"):
+            k = bisect.bisect_right(self._clauses,b)
+            if k < len(self._clauses) and self._clauses[k] <= a + MAX_WINDOW:
+                b = self._clauses[k]
+        b = min(b, a + MAX_WINDOW)
+        if b < cue.hi or a > cue.lo:
+            return None
+        if b < len(text) and b not in self._hard and b-a > 80:
+            k = bisect.bisect_right(self._clauses,b)
+            if k and max(cue.hi+7,b-39) <= self._clauses[k-1] <= b:
+                b = self._clauses[k-1]
+        # A decimal split across blocks must not become two independent numbers.
+        while b < len(text) and b > a and b not in self._hard and text[b] in "0123456789.．" and text[b-1] in "0123456789.．":
+            b += 1
+        if b-a > MAX_WINDOW or bisect.bisect_right(self._cuts, a) < bisect.bisect_left(self._cuts, b):
+            return None
+        if a and text[a-1] in "不没别未非无" and a not in self._hard:
+            return None
+        return a, b
+
     def _candidates(self):
         pool = defaultdict(list)
         for cue in self._cues:
@@ -223,6 +283,10 @@ class Transcript:
                 if (cue.hi <= b and b-a <= MAX_WINDOW and not _NOISE.search(self._text, a, b)
                         and _QUANTITY.search(self._text, a, left)):
                     left = a
+            protected = self._protect(left, right, cue)
+            if protected is None:
+                continue
+            left, right = protected
             words = self._text[left:right]
             if (_NOISE.search(words) or _HOLLOW.fullmatch(words) or
                     re.search(r"(?:如果|只要|一旦|除非|就|然后|否则|而非|而不是|但是|不等于|所以|因为|例如|自动|立即)[。，！？…\s]*$", words)):
@@ -242,6 +306,8 @@ class Transcript:
                 continue
             if cue.kind == "condition" and re.search(r"(?:就|则|才|需要|自动|立即|必须|不要|不能|可以)$",
                                                       self._text[cue.lo:cue.hi]) and not re.search(r"\w{2}", tail):
+                continue
+            if cue.kind in ("case", "comparison", "reason", "procedure") and sum(c.isalnum() for c in tail) < 8:
                 continue
             if cue.kind == "quantity" and sum(c.isalpha() for c in head+tail) < 5:
                 continue
@@ -264,6 +330,17 @@ class Transcript:
                 cues = pool[span]
                 kinds = {c.kind for c in cues}
                 bonus = int(bool(kinds - seen))
+                if kinds & {"step", "possible_step"}:
+                    bonus += 3
+                if "sequence" in kinds and not seen:
+                    bonus += 2
+                if "comparison" in kinds and "quantity" in kinds:
+                    bonus += 2
+                if chosen and seen & {"sequence","step","possible_step","procedure"}:
+                    prev = chosen[0]["parts"][-1]
+                    edge = self._starts[prev["block"]] + prev["hi"]
+                    if kinds & {"sequence","step","possible_step","procedure"} and 0 <= span[0]-edge <= 200:
+                        bonus += 4
                 return (max(c.score for c in cues) + bonus, len(kinds), -span[0])
 
             span = max(pool, key=rank)
