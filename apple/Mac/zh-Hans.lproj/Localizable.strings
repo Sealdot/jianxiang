@@ -72,8 +72,10 @@
 "Category · " = "分类 · ";
 "Category, " = "分类，";
 "Change or disable the shortcut for Quick Capture. This leaves your connection unchanged." = "单独调整唤起采集面板的全局快捷键；可以停用。改键不影响连接。";
+"Check %1$@ by month" = "按月核对 %1$@ 年";
 "Check permissions and available space for the reading library." = "无法读写本机阅读资料库，请检查文件权限和剩余空间。";
 "Check sync status or change the filters." = "检查同步状态，或试试其他筛选条件。";
+"Checking %1$@ · month %2$@ of 12…" = "正在核对 %1$@ 年 · 第 %2$@ 月，共 12 个月…";
 "Checking books from %1$@…" = "正在整理 %1$@ 年读过的书…";
 "Checking notebooks · %1$@ found" = "正在检查笔记目录 · 已找到 %1$@ 本";
 "Checking your WeRead account…" = "正在确认微信读书账号…";

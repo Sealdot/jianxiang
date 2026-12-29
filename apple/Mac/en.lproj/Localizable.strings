@@ -72,8 +72,10 @@
 "Category · " = "Category · ";
 "Category, " = "Category, ";
 "Change or disable the shortcut for Quick Capture. This leaves your connection unchanged." = "Change or disable the shortcut for Quick Capture. This leaves your connection unchanged.";
+"Check %1$@ by month" = "Check %1$@ by month";
 "Check permissions and available space for the reading library." = "Check permissions and available space for the reading library.";
 "Check sync status or change the filters." = "Check sync status or change the filters.";
+"Checking %1$@ · month %2$@ of 12…" = "Checking %1$@ · month %2$@ of 12…";
 "Checking books from %1$@…" = "Checking books from %1$@…";
 "Checking notebooks · %1$@ found" = "Checking notebooks · %1$@ found";
 "Checking your WeRead account…" = "Checking your WeRead account…";

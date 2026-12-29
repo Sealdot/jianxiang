@@ -337,6 +337,14 @@ struct WRPanel: View {
     }
     private var syncFooter: some View {
         let years = l.failedYears
+        func retryTitle(_ y: Int) -> String {
+            var calendar = Calendar(identifier:.gregorian)
+            calendar.timeZone = TimeZone(identifier:"Asia/Shanghai")!
+            if l.pendingYears?[String(y)]?.code == 499 && y < calendar.component(.year,from:Date()) {
+                return jxText("Check %1$@ by month",y)
+            }
+            return jxText("Retry %1$@",y)
+        }
         let due = WRReader.due(l,now:Int(Date().timeIntervalSince1970))
         return VStack(alignment:.leading,spacing:8) {
             if busy { feedback }
@@ -368,11 +376,11 @@ struct WRPanel: View {
                         }
                         Spacer()
                         if years.count == 1, let y = years.first {
-                            Button(jxText("Retry %1$@", y)) { reader.sync(retryYear:y) }
+                            Button(retryTitle(y)) { reader.sync(retryYear:y) }
                         } else {
                             Menu(jxText("Retry a year")) {
                                 ForEach(years,id:\.self) { y in
-                                    Button(jxText("Retry %1$@", y)) { reader.sync(retryYear:y) }
+                                    Button(retryTitle(y)) { reader.sync(retryYear:y) }
                                 }
                             }.fixedSize()
                         }

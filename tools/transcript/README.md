@@ -28,6 +28,7 @@ speech = [
 ]
 index = Transcript(speech, scope="fiction-8", ms=18000)
 selection = index.select(limit=2)
+related = index.focus("标签太宽时怎么更换托架？")
 hits = index.find(["宽度", "36毫米"])
 part = hits[0]["matches"][1][0]
 source = index.resolve(part)
@@ -44,10 +45,15 @@ Each request includes the same source snapshot. Supply an opaque, record-specifi
 | Action | Arguments | Result |
 |---|---|---|
 | `select` (default) | Optional `limit`, default 3 | `state` of `evidence` or `insufficient` and a ranked `items` list. Each item has `signals`, `review` and ordered `parts`. |
+| `focus` | A `question` of 1–512 characters and optional `limit`, default 2 | `related` passages containing words from the question. No matching text returns an empty list. |
 | `find` | `query` as a string or 1–6 strings, optional `limit`, default 5 | `hits` with nearby context in `parts` and exact highlights in `matches`. Each match is an array of parts in source order. |
 | `resolve` | An unmodified `part` from either operation | The validated part and its complete original block in `words`. A stale, malformed or mismatched reference raises `ValueError` in Python. |
 
-Use limits from 1 through 20. Search includes material that selection ignores. It folds case and character width and skips whitespace. Multiple terms must appear within a 152-code-point span in any order. Duplicate normalized terms count once. Punctuation matters. A query like `8秒` will not match the tail of `18秒` or `3.8秒`. This is literal search with simple decimal guards. It performs no semantic expansion, unit conversion or number parsing across arbitrary formats.
+Use limits from 1 through 20. For an exact match, use `find`. It includes material that selection ignores. It folds case and character width and skips whitespace. Multiple terms must appear within a 152-code-point span in any order. Duplicate normalized terms count once. Punctuation matters. A query like `8秒` will not match the tail of `18秒` or `3.8秒`. This is literal search with simple decimal guards. It performs no semantic expansion, unit conversion or number parsing across arbitrary formats.
+
+### When the first two passages miss a detail
+
+`focus` looks for pairs of adjacent Chinese characters or whole Latin words, discounts common filler and favors coverage of different words from the question. This is an optional way to locate context. A match can be incomplete, ambiguous or irrelevant. Use `find` for numbers, identifiers, a single character or exact phrases. Neither operation accepts a reference answer. Pass `question` to `preview` to add a separate `related` list without changing `visible`, `folded` or the result of `select`.
 
 ## Source fidelity
 
@@ -58,6 +64,9 @@ The `id` binds the part to the scope, duration, transcript and offsets. Verify a
 ## Selection rules and limits
 
 - Cues include conditional actions, ordered steps, contrasts, sequences and measurements. The ranker favors explicit thresholds, parallel actions and repeated units with a comparison basis. It suppresses overlapping excerpts and common calls to action.
+- Selection runs on the source alone. It favors a procedure with prerequisites, a comparison on the same basis, an example with its outcome, or an opinion with its reason. Time cuts can split a sentence. The selector looks for neighboring clauses and tries to keep negation, limits, decimals and units together.
+- A short continuous explanation can fit in one or two passages. Longer sources are ranked using relationships, repeated terms and boundaries. The first pair of context passages is shown in reading order and a third passage can remain folded. The selector can still miss the part the reader has in mind.
+- Treat a passage marked `check_context` as context only. For `check_visual`, verify the image or screen before interpreting a pointer. A source can require other checks even when no flag is present.
 - A possible homophone of the second step can surface with `verify_step` after a clear first step. The original spelling stays unchanged. Quantitative passages carry `verify_names_and_units` so the reader can check names, units and scope.
 - A passage is capped at 152 code points. Adjacent blocks can form a passage when their starts are at most 45 seconds apart. Long gaps form separate search regions. These are heuristic bounds.
 - No eligible evidence returns `insufficient`. Useful statements without recognized cues can still be searched. Recognition errors, ambiguous comparisons, missing visuals and unrelated adjacent sentences can mislead the ranking. Always review the source before drawing conclusions.
@@ -82,6 +91,15 @@ assert out["start"] == 12
 
 Use `visible` (up to two items), `folded` (up to one), `state` and optional search `hits` from the preview. The reader can still find words when `state` is `insufficient`. Give `quote` a contiguous list of preview parts and optionally `selection: [start, end]` in code points relative to that passage, end exclusive. Use the separate `markdown` field to paste into Obsidian. The rest of the response contains context for navigation, including the first selected block, its start in seconds, its text and the initial UTF-16 highlight. The time is the block start. Use the original HTTPS URL without credentials or tracking tokens. No file is written.
 
+### When a detail is separated from its explanation
+
+Use `Transcript(speech, scope=...).overview()` for the two-card reading view, also available via `preview`. The input is the same transcript that `select` uses. No title, question, sample type, previous excerpts or grading criteria participate in the automatic ranking.
+
+- The selector considers a concrete action and its outcome together. For a recommendation, it looks for the reason and any qualification or exception. Repeated terms help link passages. A shared word is only a clue. The speaker may have changed subjects.
+- The overview can retain a continuous stretch through a gap between the top picks. For a more scattered explanation, either card may show two separately cited passages separated by ` … `. The separator counts towards the 152-character card limit. Read `lines` for display only. Use the matching entry in `visible` and its optional `following` for source navigation. Each has independent `parts` and `review` fields.
+- Copy each passage separately. An ellipsis is display punctuation. It has no source offset. Never submit concatenated parts from different locations for a quote. When extraction yields nothing, `lines` and `visible` are empty. The Chinese `notice` is interface text, with no source or factual status.
+- The two-card overview can still omit a prerequisite, an intervening step or an exception, especially in long and multi-topic recordings. Compare the transcript before acting on a claim. The ranker does not infer causality or verify truth.
+
 ## Run a local masked comparison
 
 Keep trials outside the repository in a private folder. Use a fresh sample without the development set. Select and label it before computing either side. Have a different reader judge the passages. This protocol tests text extraction only.
@@ -89,7 +107,7 @@ Keep trials outside the repository in a private folder. Use a fresh sample witho
 1. Prepare a UTF-8 JSON object with an `excluded` array of IDs for all calibration and development material (at least five) and 30 preselected `rows`. Include five each of `tutorial`, `comparison`, `case`, `opinion` and ten `weak` examples. Weak examples must cover `fragment`, `unclear_name`, `visual` and `display` in the `gap` field.
 2. Each row has an opaque unique `id`, `group`, timestamped `speech`, a `question`, the `required` facts or uncertainty, `forbidden` inferences, a literal `anchor` in the source, and `old` with up to three original excerpts. Keep an empty list when there was no prior excerpt. Include the same evidence and space for either side.
 3. Run `python3 -IBS blind.py prepare trial < cohort.json` once. This rejects duplicate IDs, identical texts, IDs on the supplied exclusion list and missing strata. Keep the frozen inputs and `key.json` separate from the reader. Only use `cards.json` and `reference.json` with [the local review page](blind.html). Both contain private text. The page accepts them locally and performs no network requests.
-4. Read each pair for 15 seconds, recall both answers and check the transcript. Mark both sides for usefulness and serious errors, then choose a preferred side or tie. A main answer needs all required facts, conditions, correct quantities and attribution. For weak material, reward appropriate restraint. Save progress between items before closing. Resume with the same cards, reference and progress file.
+4. The reader sees the first two display lines on each side. A missing prior excerpt stays empty. A new extraction that abstains shows its interface notice. Read each pair for 15 seconds, recall both answers and check the transcript. Mark both sides for usefulness and serious errors, then choose a preferred side or tie. A main answer needs all required facts, conditions, correct quantities and attribution. For weak material, reward appropriate restraint. Save progress between items before closing. Resume with the same cards, reference and progress file.
 5. The coordinator runs `python3 -IBS blind.py reveal trial < scores.json > reviewed.json` after all 30 decisions. The four columns give old and new validity (1 passes, 2 fails), preference (1 old, 2 new, 3 tie) and serious new errors (1 absent, 2 present). Costs and day-seven recall stay unscored. Evaluate these separately.
 
 This is a local assessment aid. A reviewer with access to the key or a participant in development is unsuitable for an independent trial. The tool cannot verify the quality or independence of the submitted cohort.

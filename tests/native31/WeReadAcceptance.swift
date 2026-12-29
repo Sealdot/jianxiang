@@ -64,6 +64,48 @@ private final class Fixture: WRFetching {
         }
     }
 }
+private final class Months: WRFetching {
+    var mode = "empty"
+    var months = [Int]()
+    func call(_ name:String, _ args:WRObject) async throws -> WRObject {
+        precondition(name == "/readdata/detail" && args["mode"] as? String == "monthly")
+        var cal = Calendar(identifier:.gregorian)
+        cal.timeZone = TimeZone(identifier:"Asia/Shanghai")!
+        let date = Date(timeIntervalSince1970:TimeInterval(args["baseTime"] as! Int))
+        precondition(cal.component(.year,from:date)==2016)
+        let m = cal.component(.month,from:date)
+        months.append(m)
+        let stamp = cal.date(from:DateComponents(year:2016,month:m,day:1))!
+        let ids = mode != "empty" && [1,4].contains(m) ? ["a"] : []
+        let done = m == 4 ? ids : []
+        var meta:WRObject = ["hadReadingBookIds":ids,"hadReadingCount":ids.count,
+                             "finishReadingBookIds":done,"finishReadingCount":done.count]
+        var row:WRObject = ["baseTime":Int(stamp.timeIntervalSince1970),"totalReadTime":ids.count * 10]
+        if m == 11 {
+            switch mode {
+            case "wrong": row["baseTime"] = 1735660800
+            case "duplicate": row["baseTime"] = Int(cal.date(byAdding:.month,value:-1,to:stamp)!.timeIntervalSince1970)
+            case "partial": meta["hadReadingCount"] = 1
+            case "blank": meta["finishReadingBookIds"] = nil
+            case "garbled": row["totalReadTime"] = false
+            case "unlisted": row["totalReadTime"] = 42
+            case "booleanID":
+                meta["hadReadingBookIds"] = [true]
+                meta["hadReadingCount"] = 1
+            case "duplicateID":
+                meta["hadReadingBookIds"] = ["a","a"]
+                meta["hadReadingCount"] = 2
+            case "cancel": throw CancellationError()
+            case "blocked": throw WRFailure.blocked
+            case "reject": throw WRFailure.remote(499)
+            default: break
+            }
+        }
+        row["shareInfo"] = meta
+        return row
+    }
+}
+
 enum TestReading {
     static var checks = 0
     static func check(_ result: Bool) {
@@ -278,6 +320,37 @@ enum TestReading {
         check(try serviceDisk.load().books.isEmpty && reader.library.account.isEmpty)
         let oldDisk = WRDisk(root:disk.root.appendingPathComponent("old"))
         var old = WRLibrary()
+        var baseline = l
+        baseline.pendingYears = ["2016":WRYearGap(fingerprint:nil,code:499),
+                                 "2017":WRYearGap(fingerprint:0,code:-12)]
+        let monthly = Months()
+        let empty = WRSync(monthly,baseline,now:now)
+        try await empty.run(retryYear:2016)
+        check(monthly.months == Array(1...12) && empty.library.books == baseline.books)
+        check(empty.library.checkedYears["2016"] == -1 && empty.library.failedYears == [2017])
+        check(empty.library.lastSync == baseline.lastSync && empty.library.lastCheck == baseline.lastCheck)
+        monthly.mode = "books"
+        let recoveredBooks = WRSync(monthly,baseline,now:now)
+        try await recoveredBooks.run(retryYear:2016)
+        check(recoveredBooks.library.books["a"]?.years.contains(2016) == true)
+        check(recoveredBooks.library.books["a"]?.finished == true)
+        check(recoveredBooks.library.books["a"]?.notes == baseline.books["a"]?.notes)
+        for mode in ["wrong","duplicate","partial","blank","garbled","unlisted","booleanID",
+                     "duplicateID","cancel","blocked","reject","mismatch","stale"] {
+            var value = baseline
+            if mode == "mismatch" { value.pendingYears?["2016"] = WRYearGap(fingerprint:55,code:499) }
+            if mode == "stale" { value.books["other"] = WRBook(id:"other",years:[2016]) }
+            monthly.mode = mode
+            let invalid = WRSync(monthly,value,now:now)
+            do {
+                try await invalid.run(retryYear:2016)
+                fatalError("unverified months accepted")
+            } catch is CancellationError { check(mode == "cancel") }
+              catch WRFailure.blocked { check(mode == "blocked") }
+              catch WRFailure.remote(499) { check(mode != "blocked" && mode != "cancel") }
+            check(invalid.library.books == value.books && invalid.library.checkedYears == value.checkedYears)
+            check(invalid.library.failedYears == [2017,2016])
+        }
         old.error = "2016 年书目暂不可用（错误 499）。已保存其余内容，可稍后重试。"
         try oldDisk.save(old)
         let recovered = try oldDisk.load()

@@ -36,7 +36,11 @@ The WeRead library stays on this device and is excluded from paired-library tran
 
 ## Recover a missing year
 
-A partial update keeps the last full sync time visible. **Retry 2025**, for example, verifies the account and requests that year's history only. Use the year menu if several years failed. A cached label means the year could not be refreshed. Other books and notes remain available. Run **Sync now** later for the complete catalogue and tracked notes.
+A partial update keeps the last full sync time visible. **Retry 2025**, for example, verifies the account and requests that year's history only. Use the year menu if several years failed.
+
+If WeRead returns error 499 for a past year, choose **Check 2025 by month** for that year. Jianxiang checks the twelve monthly reports in order. An incomplete or inconsistent report leaves the year pending and keeps your books intact. The monthly check runs only on request. It does not download individual notes.
+
+A cached label means the year could not be refreshed. Other books and notes remain available. Run **Sync now** later for the complete catalogue and tracked notes.
 
 ## Copy a passage
 

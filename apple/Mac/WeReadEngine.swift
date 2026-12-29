@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import CryptoKit
 
 // Mirrors only the signed-in reader's personal data. Nothing here is a LocalRecord
@@ -267,15 +268,73 @@ final class WRSync {
         library.checkedYears[String(y)] = y == currentYear ? nil : fingerprint
         library.pendingYears?[String(y)] = nil
     }
+    // An annual 499 does not establish whether a year is empty. Only an
+    // explicit retry may request monthly reports. Do not change the library
+    // until all twelve replies are both scoped to the request and complete.
+    private func recoverMonths(_ y: Int, fingerprint: Int?) async throws {
+        func integer(_ x: Any?) throws -> Int {
+            if let v = x as? NSNumber, CFGetTypeID(v) == CFBooleanGetTypeID() { throw WRFailure.remote(499) }
+            guard let n = Int(str(x)), n >= 0 else { throw WRFailure.remote(499) }
+            return n
+        }
+        var read = Set<String>(), finished = Set<String>()
+        var total = 0
+        for m in 1...12 {
+            try Task.checkCancellation()
+            report(jxText("Checking %1$@ · month %2$@ of 12…",y,m))
+            guard let d = calendar.date(from:DateComponents(year:y,month:m,day:15,hour:12)) else {
+                throw WRFailure.remote(499)
+            }
+            let response = try await api.call("/readdata/detail",["mode":"monthly","baseTime":Int(d.timeIntervalSince1970)])
+            try Task.checkCancellation()
+            let stamp = seconds(response["baseTime"])
+            guard stamp > 0, calendar.isDate(Date(timeIntervalSince1970:TimeInterval(stamp)),equalTo:d,toGranularity:.month),
+                  let share = response["shareInfo"] as? WRObject else { throw WRFailure.remote(499) }
+            let duration = try integer(response["totalReadTime"])
+            guard duration <= 31*86400 else { throw WRFailure.remote(499) }
+            total += duration
+            func ids(_ prefix: String) throws -> Set<String> {
+                guard let list = share[prefix+"BookIds"] as? [Any],
+                      list.count == (try integer(share[prefix+"Count"])) else { throw WRFailure.remote(499) }
+                let valid = try list.map { value -> String in
+                    if let n = value as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { throw WRFailure.remote(499) }
+                    let id = str(value)
+                    guard !id.isEmpty, id != "0" else { throw WRFailure.remote(499) }
+                    return id
+                }
+                guard Set(valid).count == valid.count else { throw WRFailure.remote(499) }
+                return Set(valid)
+            }
+            let monthlyRead = try ids("hadReading")
+            let monthlyFinished = try ids("finishReading")
+            guard duration == 0 || !monthlyRead.isEmpty || !monthlyFinished.isEmpty else {
+                throw WRFailure.remote(499)
+            }
+            read.formUnion(monthlyRead)
+            finished.formUnion(monthlyFinished)
+        }
+        let all = read.union(finished)
+        guard (fingerprint ?? -1) < 0 || fingerprint == total,
+              library.books.values.filter({ $0.years.contains(y) }).allSatisfy({ all.contains($0.id) })
+        else { throw WRFailure.remote(499) }
+        try Task.checkCancellation()
+        try mergeHistory(["shareInfo":["hadReadingBookIds":Array(read),"finishReadingBookIds":Array(finished)]],year:y)
+        library.checkedYears[String(y)] = fingerprint ?? -1
+        library.pendingYears?[String(y)] = nil
+    }
     func run(only: String? = nil, refresh: Bool = false, retryYear: Int? = nil) async throws {
         let year = calendar.component(.year,from:Date(timeIntervalSince1970:TimeInterval(current)))
         if let y = retryYear {
             guard only == nil, !refresh, y >= 2015, y <= year,
                   let gap = library.pendingYears?[String(y)] else { throw WRFailure.format(jxText("Reading history")) }
             do {
-                try await fetchYear(y,currentYear:year,fingerprint:gap.fingerprint)
+                if gap.code == 499 && y < year {
+                    try await recoverMonths(y,fingerprint:gap.fingerprint)
+                } else {
+                    try await fetchYear(y,currentYear:year,fingerprint:gap.fingerprint)
+                }
             } catch let problem as WRFailure where problem.isRequestFailure {
-                library.pendingYears?[String(y)] = WRYearGap(fingerprint:gap.fingerprint,code:problem.remoteCode)
+                library.pendingYears?[String(y)] = WRYearGap(fingerprint:gap.fingerprint,code:gap.code == 499 ? 499 : problem.remoteCode)
                 throw problem
             }
             return
