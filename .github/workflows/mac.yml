@@ -22,7 +22,8 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: macos-26
+    # Run the native checks on Intel, then verify both slices in the download.
+    runs-on: macos-26-intel
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
