@@ -61,6 +61,9 @@ struct WRLibrary: Codable {
     var lastSync = 0
     var lastCheck = 0
     var interrupted: Bool?
+    // Missing in older libraries. Keep the user's hourly preference while waiting.
+    var needsKeychainApproval: Bool?
+    var canAutoSync: Bool { connected && automatic && needsKeychainApproval != true }
     var repairedInitialSync: Bool?
     var error = ""
     var stats: WRStats {

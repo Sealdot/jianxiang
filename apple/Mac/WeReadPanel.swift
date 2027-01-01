@@ -322,8 +322,8 @@ struct WRPanel: View {
                     if !reader.issue.isEmpty {
                         feedback
                     } else {
-                        Circle().fill(l.connected && l.automatic ? ReaderTheme.tint : .secondary).frame(width:7,height:7)
-                        Text(!l.connected ? "On this Mac" : l.automatic ? "Hourly sync" : "Automatic sync paused")
+                        Circle().fill(l.canAutoSync ? ReaderTheme.tint : .secondary).frame(width:7,height:7)
+                        Text(!l.connected ? "On this Mac" : l.canAutoSync ? "Hourly sync" : "Automatic sync paused")
                         if l.lastSync > 0 { Text("Last sync " + wrDate(l.lastSync,time:true)).foregroundStyle(.secondary) }
                     }
                     Spacer(minLength: 4)

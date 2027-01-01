@@ -1,3 +1,5 @@
+import Security
+import LocalAuthentication
 import AppKit
 import SwiftUI
 
@@ -20,7 +22,10 @@ private final class Fixture: WRFetching {
                 if mode == "yearUnavailable" { throw WRFailure.remote(-1102) }
                 return ["shareInfo":["hadReadingBookIds":["a",1234],"finishReadingBookIds":[1234]]]
             }
-            precondition(ts == 1767196800 && args["mode"] as? String == "annually")
+            precondition(args["mode"] as? String == "annually")
+            // Service-level sync uses the current year. The fixture ends in 2026.
+            if ts > 1767196800 { return ["totalReadTime":0] }
+            precondition(ts == 1767196800)
             return ["shareInfo":["hadReadingBookIds":["a","b"],"finishReadingBookIds":["b"],"hadReadingAlbumIds":["audio"]]]
         case "/shelf/sync":
             return ["books":[["bookId":"b","title":"沿着河岸","author":"王林"],
@@ -193,9 +198,35 @@ enum TestReading {
         check(!WRReader.due(failed,now:100))
         let client = Fixture()
         let serviceDisk = WRDisk(root:disk.root.appendingPathComponent("simulated"))
-        var saved = false, interactive = false
+        // Verify both macOS interaction gates at the actual lookup boundary.
+        func uiAllowed() -> Bool {
+            var flag = DarwinBoolean(false)
+            precondition(SecKeychainGetUserInteractionAllowed(&flag) == errSecSuccess)
+            return flag.boolValue
+        }
+        let originalUI = uiAllowed()
+        for allowed in [false,true] {
+            for deny in [false,true] {
+                do {
+                    let value = try WRKeychain.read(interactive:allowed) { query, data in
+                        check(uiAllowed() == (allowed && originalUI))
+                        let ctx = (query as NSDictionary)[kSecUseAuthenticationContext] as? LAContext
+                        check(allowed ? ctx == nil : ctx?.interactionNotAllowed == true)
+                        if deny { return errSecInteractionNotAllowed }
+                        data = Data("fixture".utf8) as CFData
+                        return errSecSuccess
+                    }
+                    check(!deny && value == "fixture")
+                } catch WRFailure.secret { check(deny) }
+                check(uiAllowed() == originalUI)
+            }
+        }
+        var saved = false, interactive = false, blocked = false
+        var lookups = 0
         let credentials = WRAccess(client:{ key, allowed in
+            lookups += 1
             interactive = allowed
+            if blocked { throw WRFailure.secret }
             if !saved && key == nil { throw WRFailure.secret }
             return client
         },save:{ _ in saved = true },remove:{ saved = false })
@@ -218,6 +249,37 @@ enum TestReading {
         reader.sync(background:true)
         try await idle()
         check(!interactive && !client.calls.contains("/review/list/mine"))
+        let previous = try serviceDisk.load()
+        client.calls.removeAll()
+        blocked = true
+        reader.sync(background:true)
+        for _ in 0..<500 where reader.running { try await Task.sleep(nanoseconds:10_000_000) }
+        let denied = try serviceDisk.load()
+        check(!reader.running && !interactive && !reader.issue.isEmpty && client.calls.isEmpty)
+        check(denied.books == previous.books && denied.lastSync == previous.lastSync)
+        check(denied.automatic && denied.connected && denied.needsKeychainApproval == true)
+        var stale = denied
+        stale.interrupted = true
+        check(!WRReader.due(stale,now:stale.lastCheck + 7200))
+        let reopened = WRReader()
+        try reopened.simulate(credentials,at:serviceDisk)
+        let count = lookups
+        reopened.sync(background:true)
+        reopened.sync(token:"invalid",background:true)
+        check(!reopened.running && !reopened.issue.isEmpty && lookups == count)
+        reader.sync()
+        for _ in 0..<500 where reader.running { try await Task.sleep(nanoseconds:10_000_000) }
+        check(interactive && !reader.running && reader.library.needsKeychainApproval == true)
+        blocked = false
+        reader.sync()
+        try await idle()
+        check(interactive && reader.library.canAutoSync && reader.library.needsKeychainApproval == nil)
+        let resumedLibrary = try serviceDisk.load()
+        check(WRReader.due(resumedLibrary,now:resumedLibrary.lastCheck + 3600))
+        check(!WRReader.due(resumedLibrary,now:resumedLibrary.lastCheck + 3599))
+        reader.sync(background:true)
+        try await idle()
+        check(!interactive && reader.library.canAutoSync)
         client.revision = 2
         reader.sync(background:true)
         try await idle()

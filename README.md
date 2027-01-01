@@ -11,9 +11,11 @@ A local-first notebook for Mac, iPhone, Windows and the web. Save a thought, lin
 </picture>
 </p>
 
-**Mac 3.2.9 · macOS 14 or later** · Apple silicon and Intel · Works offline without an account or server
+**Stable Mac download · 3.2.9 · macOS 14 or later** · Apple silicon and Intel · Works offline without an account or server
 
-The Mac app is ad hoc signed and hasn’t been notarized by Apple. [Back up your library before upgrading](docs/setup.md#mac).
+This branch contains the **Mac 3.2.10 (19) source candidate** for [WeRead background sync](docs/mac.md#bring-in-weread-notes). The download above remains the stable release.
+
+The downloadable Mac app is ad hoc signed and hasn’t been notarized by Apple. [Back up your library before upgrading](docs/setup.md#mac).
 
 [Reading on Mac](docs/mac.md) covers WeRead highlights, WeChat articles, Douyin links and finding the original passage. See the [product roadmap](docs/product.md) for proposed experiments.
 

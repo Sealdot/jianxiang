@@ -27,4 +27,6 @@ Choose **WeRead** at the bottom of the timeline or right-click the menu bar book
 
 A history request can fail for one year while other books remain available. Check the message at the bottom and select **Sync now** later. Use **Settings → Recheck history** to revisit completed years. Hourly sync runs while Jianxiang is running and can be paused. Deleting a note on WeRead leaves the saved copy on this Mac.
 
+Background sync pauses if Keychain access needs approval. Your saved books and hourly preference stay on this Mac. Select **Sync now** to try again. On a trusted installation, choose **Always Allow** to remember access for this key. An update with a different signing identity may require approval again.
+
 The WeRead library stays on this device and is excluded from paired-library transfers and model requests. **Disconnect** removes the saved key. Removing local reading data is a separate action. Keep a backup before changing installations.

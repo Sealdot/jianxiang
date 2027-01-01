@@ -21,16 +21,29 @@ enum WRKeychain {
             guard SecItemUpdate(query as CFDictionary,value as CFDictionary) == errSecSuccess else { throw WRFailure.secret }
         } else if status != errSecSuccess { throw WRFailure.secret }
     }
-    static func read(interactive: Bool) throws -> String {
+    // The legacy login keychain can show an ACL dialog even when LAContext
+    // disallows UI. Scope its separate interaction switch to one synchronous
+    // lookup, with no suspension, network calls or callbacks to the UI.
+    private static let interactionLock = NSLock()
+    static func read(interactive: Bool,
+                     lookup: (CFDictionary, inout CFTypeRef?) -> OSStatus = { SecItemCopyMatching($0, &$1) }) throws -> String {
         var item = query
         item[kSecReturnData as String] = true
+        interactionLock.lock()
+        defer { interactionLock.unlock() }
+        var previous = DarwinBoolean(false)
         if !interactive {
             let context = LAContext()
             context.interactionNotAllowed = true
             item[kSecUseAuthenticationContext as String] = context
+            guard SecKeychainGetUserInteractionAllowed(&previous) == errSecSuccess,
+                  SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else { throw WRFailure.secret }
+        }
+        defer {
+            if !interactive { SecKeychainSetUserInteractionAllowed(previous.boolValue) }
         }
         var value: CFTypeRef?
-        guard SecItemCopyMatching(item as CFDictionary,&value) == errSecSuccess,
+        guard lookup(item as CFDictionary,&value) == errSecSuccess,
               let data = value as? Data, let token = String(data:data,encoding:.utf8), !token.isEmpty
         else { throw WRFailure.secret }
         return token
@@ -115,7 +128,7 @@ final class WRReader: ObservableObject {
     @objc private func wake() { tick() }
     static func due(_ l: WRLibrary, now: Int) -> Bool {
         let resume = l.repairedInitialSync != true && l.lastSync == 0 && l.error == WRFailure.gateway.message
-        return l.connected && l.automatic && (resume || l.interrupted == true || now - l.lastCheck >= 3600)
+        return l.canAutoSync && (resume || l.interrupted == true || now - l.lastCheck >= 3600)
     }
     private func tick() {
         guard !running, now >= retryAt, Self.due(library,now:now) else { return }
@@ -180,6 +193,7 @@ final class WRReader: ObservableObject {
             if remove { next = WRLibrary() }
             else {
                 next.connected = false
+                next.needsKeychainApproval = nil
                 next.bulk = false
                 next.error = ""
                 next.automatic = false
@@ -196,6 +210,8 @@ final class WRReader: ObservableObject {
     func sync(token: String? = nil, auto: Bool? = nil, only: String? = nil,
               refresh: Bool = false, background: Bool = false) {
         guard available, !running, library.connected || token != nil else { return }
+        // Background work may only consume a previously authorized credential.
+        if background && (!library.canAutoSync || token != nil || auto != nil || only != nil || refresh) { return }
         let key = token?.trimmingCharacters(in:.whitespacesAndNewlines)
         if let key, key.isEmpty || key.count > 4096 || !key.utf8.allSatisfy({ $0 >= 33 && $0 <= 126 }) {
             issue = "Paste the entire API key, without spaces or a URL."
@@ -229,6 +245,10 @@ final class WRReader: ObservableObject {
                     try await worker.authenticate()
                     try Task.checkCancellation()
                     if let key { try auth.save(key) }
+                    if worker.library.needsKeychainApproval == true {
+                        worker.library.needsKeychainApproval = nil
+                        worker.library.error = ""
+                    }
                     if key != nil || only == nil {
                         worker.library.connected = true
                         worker.library.error = ""
@@ -265,8 +285,9 @@ final class WRReader: ObservableObject {
             } else if let failure {
                 progress = ""
                 result.error = failure == .auth && key != nil ? "WeRead rejected the key. Get a new one and paste the entire key." : failure.message
-                if failure == .secret && background {
-                    result.error = "Keychain needs permission. Click Sync now and allow access to the saved key."
+                if failure == .secret && key == nil {
+                    result.needsKeychainApproval = true
+                    result.error = "Keychain needs permission. Click Sync now. Choose Always Allow to remember access."
                 }
                 if only == nil && key == nil {
                     result.lastCheck = now
@@ -326,6 +347,7 @@ final class WRReader: ObservableObject {
         access = test
         disk = location
         library = try location.load()
+        issue = library.error
         loaded = true
         stats = library.stats
     }
